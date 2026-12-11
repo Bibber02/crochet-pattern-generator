@@ -160,6 +160,37 @@ crochetgen calibrate --measurements tests_out/measurements.json --out calibratio
 crochetgen ami --mesh model.stl --height-cm 10 --calibration calibration.json --out piece/
 ```
 
+## Status: milestone 6 (models in several pieces)
+
+A model that branches (a teddy with arms, legs and ears; horns on a head) is now made the way a
+crocheter would make it: each part that sticks out is its own piece, started with the magic
+ring at its tip, and sewn on.
+
+- Parts are found as tips that stick out, followed down along the surface to where they meet
+  the rest: where the surface turns outward sharply (an armpit, the base of an ear) or at a
+  neck, always before the rounds would split. The smallest part is cut off first, so an ear
+  comes off before the head it sits on
+- Both openings are closed with a smooth cap that continues the surrounding surface, and each
+  piece gets its own pattern and simulation
+- Matching parts (left and right arm) share one pattern: "make 2"
+- Sewing instructions name the round and stitch on the piece a part is sewn onto, the rounds
+  the join covers and how big it is, and the round after which the part can be left open
+- `assembly.png` shows the pieces on the model, one colour each; `pieces/` has each piece's
+  pattern on its own (checkable with `crochetgen check`) and its comparison picture
+- Round counts now stay within 70% to 125% of the model's circumference at each round (within
+  20% for multiples of 6, which small pieces don't use): the simulator lets extra fabric bunch
+  up cheaply, and without this an optimizer could find ruffled patterns that score well
+- Parts too thin to crochet in rounds (under 6 stitches around, like a thin nose) are left out
+  with a note; models with a hole through them (a ring, a handle) are refused with a reason
+
+```
+python examples/make_models.py        # the teddy needs: pip install scikit-image
+crochetgen ami --mesh examples/models/teddy.stl --height-cm 12 --name Teddy --out teddy/
+```
+
+`--pieces auto` (default) splits only models that need it, `--pieces split` always cuts off
+parts that stick out, `--pieces one` keeps a single piece (and refuses a branching model).
+
 ## Install and run
 
 ```
@@ -220,5 +251,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `inverse3d.py` | Gradient-guided search: exact count rounding, stitch heights, score gradients |
 | `parallel.py` | Runs independent candidates on several processor cores |
 | `calibrate.py` | Test pieces and fitting the fabric model to measured pieces |
+| `pieces3d.py` | Splitting a branching model: tips, where each part ends, cutting and capping |
+| `assembly3d.py` | One pattern per piece, matching pieces, sewing instructions, assembly picture |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |

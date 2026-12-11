@@ -12,6 +12,7 @@ dependencies = ["numpy>=1.26", "pillow>=10.1", "scipy>=1.11", "trimesh>=4.0", "n
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6"]
+examples = ["scikit-image"]  # only for making the teddy example model
 
 [project.scripts]
 crochetgen = "crochetgen.cli:main"

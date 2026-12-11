@@ -1,7 +1,8 @@
 """Test models for milestone 5: python examples/make_models.py writes them to examples/models/.
 
 bean (bent, with a hollow side), lopsided (a bump on one side), dented (a hollow), triaxial
-(flatter one way: stuffing rounds it out), horns (branches: refused until pieces are supported).
+(flatter one way: stuffing rounds it out), horns (two horns on a ball: made in 3 pieces),
+teddy (body and head with ears, arms and legs: made in 7 pieces; needs `pip install scikit-image`).
 """
 from pathlib import Path
 
@@ -25,10 +26,53 @@ def bean():
     v[:, 0] = (R + x) * np.cos(z / R) - R; v[:, 2] = (R + x) * np.sin(z / R)
     return trimesh.Trimesh(v, m.faces)
 shapes["bean"] = bean
+
+
+def teddy():
+    """Smooth union of ellipsoids and capsules, meshed with marching cubes (scikit-image)."""
+    from skimage.measure import marching_cubes
+
+    def smooth_union(fields, k):
+        d = fields[0]
+        for f in fields[1:]:
+            h = np.clip(0.5 + 0.5 * (f - d) / k, 0, 1)
+            d = f * (1 - h) + d * h - k * h * (1 - h)
+        return d
+
+    def ell(P, c, r):
+        return (np.linalg.norm((P - np.array(c)) / np.array(r), axis=-1) - 1) * min(r)
+
+    def cap(P, a, b, r):
+        a, b = np.array(a, float), np.array(b, float)
+        h = np.clip(((P - a) @ (b - a)) / ((b - a) @ (b - a)), 0, 1)
+        return np.linalg.norm(P - a - h[..., None] * (b - a), axis=-1) - r
+
+    step, lo, hi = 0.12, np.array([-4.6, -3, -5.4]), np.array([4.6, 3.2, 7.4])
+    P = np.stack(np.meshgrid(*[np.arange(a, b, step) for a, b in zip(lo, hi)], indexing="ij"), axis=-1)
+    d = smooth_union([ell(P, (0, 0, 0), (2.6, 2.2, 3.0)), ell(P, (0, 0, 4.4), (2.2, 2.0, 2.0)),
+                      ell(P, (1.5, 0, 6.2), (0.7, 0.4, 0.7)), ell(P, (-1.5, 0, 6.2), (0.7, 0.4, 0.7)),
+                      cap(P, (2.2, 0, 1.2), (3.6, 0.4, -1.0), 0.75), cap(P, (-2.2, 0, 1.2), (-3.6, 0.4, -1.0), 0.75),
+                      cap(P, (1.2, 0.3, -2.4), (1.4, 1.0, -4.2), 0.9), cap(P, (-1.2, 0.3, -2.4), (-1.4, 1.0, -4.2), 0.9)],
+                     k=0.35)
+    v, f, _, _ = marching_cubes(d, 0.0, spacing=(step,) * 3)
+    m = trimesh.Trimesh(v + lo, f[:, ::-1])
+    m.update_faces(m.nondegenerate_faces())
+    m.merge_vertices()
+    m = max(m.split(only_watertight=False), key=lambda p: len(p.faces))
+    if m.volume < 0:
+        m.invert()
+    return m
+
+
+shapes["teddy"] = teddy
 if __name__ == "__main__":
     out = Path(__file__).parent / "models"
     out.mkdir(exist_ok=True)
     for k, f in shapes.items():
-        m = f()
+        try:
+            m = f()
+        except ImportError:
+            print(k, "skipped: pip install scikit-image to make it")
+            continue
         m.export(out / f"{k}.stl")
         print(k, m.is_watertight, m.extents.round(2))

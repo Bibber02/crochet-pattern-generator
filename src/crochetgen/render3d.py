@@ -139,3 +139,42 @@ def compare_image(target_V: np.ndarray, target_F: np.ndarray, sim_V: np.ndarray,
     d.line([(4 * panel - 40 - s, y + 6), (4 * panel - 40, y + 6)], fill=INK, width=3)
     d.text((4 * panel - 48 - s, y + 6), "1 cm", fill=INK, font=f, anchor="rm")
     return im
+
+
+PIECE_COLORS = [(230, 140, 110), (120, 170, 220), (150, 200, 120), (235, 200, 90), (190, 140, 210),
+                (110, 200, 190), (240, 160, 190), (180, 180, 180), (200, 120, 90), (120, 140, 200)]
+
+
+def pieces_image(surfaces: list[tuple[np.ndarray, np.ndarray]], labels: list[str], *, panel: int = 420,
+                 title: str = "") -> Image.Image:
+    """All pieces where they sit on the model, one colour each, from the front and the side
+    (the model file's z axis up), with a key."""
+    allV = np.vstack([V for V, _ in surfaces])
+    centre = allV.mean(axis=0)
+    views = []
+    for turn in (20.0, 110.0):
+        a, e = np.radians(turn), np.radians(12)
+        rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
+        views.append(rx @ rz)
+    ext = max(np.ptp(allV, axis=0).max(), 1e-9)
+    s = panel * 0.85 / ext
+    key_h = 22 * ((len(labels) + 1) // 2) + 10
+    im = Image.new("RGB", (2 * panel, panel + 30 + key_h), "white")
+    d = ImageDraw.Draw(im)
+    if title:
+        d.text((10, 8), title, fill=(0, 0, 0))
+    for k, R in enumerate(views):
+        V = np.vstack([V for V, _ in surfaces])
+        F = np.vstack([Fi + off for (Vi, Fi), off in zip(surfaces, np.cumsum([0] + [len(Vi) for Vi, _ in surfaces[:-1]]))])
+        col = np.vstack([np.tile(PIECE_COLORS[i % len(PIECE_COLORS)], (len(Fi), 1))
+                         for i, (_, Fi) in enumerate(surfaces)]).astype(float)
+        v = (V - centre) @ R.T
+        _draw(d, v, F, col, panel * k + panel / 2, 30 + panel / 2, s)
+    y = panel + 36
+    for i, lab in enumerate(labels):
+        x = 10 + (i % 2) * panel
+        yy = y + 22 * (i // 2)
+        d.rectangle([x, yy, x + 14, yy + 14], fill=PIECE_COLORS[i % len(PIECE_COLORS)])
+        d.text((x + 20, yy + 1), lab, fill=(0, 0, 0))
+    return im

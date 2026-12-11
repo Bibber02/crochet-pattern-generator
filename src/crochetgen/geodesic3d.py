@@ -34,6 +34,9 @@ from .stitches import Terms
 
 # ------------------------------------------------------------------ the target seen from one start point
 
+MIN_PART_STITCHES = 6  # the smallest round that can be crocheted: 6 sc in a magic ring
+
+
 class GeoTarget:
     """Distance field and distance lines of a surface from one start vertex."""
 
@@ -47,11 +50,19 @@ class GeoTarget:
         self.fine = np.linspace(0, self.D, k + 1)[1:-1]
         self.lengths = np.zeros(len(self.fine))
         self.n_loops = np.zeros(len(self.fine), dtype=int)
+        self.small_parts: list[np.ndarray] = []  # centres of side loops too small to be a piece
         self._pts: list[np.ndarray] = []
         for i, lv in enumerate(self.fine):
             loops = self._loops(lv)
-            big = [p for p in loops if loop_length(p) >= 2.5 * gauge.stitch_w_cm]
+            # a side loop counts as a branch only if it could be crocheted: at least 6 stitches round.
+            # Smaller ones (a nose, a tail tip) are left out by the rounds, with a note.
+            big = [p for p in loops if loop_length(p) >= MIN_PART_STITCHES * gauge.stitch_w_cm]
             self.n_loops[i] = len(big)
+            if len(loops) > len(big) and big:
+                main_len = max(loop_length(p) for p in big)
+                self.small_parts += [p.mean(axis=0) for p in loops
+                                     if 2.5 * gauge.stitch_w_cm <= loop_length(p) < MIN_PART_STITCHES * gauge.stitch_w_cm
+                                     and loop_length(p) < main_len]
             main = max(loops, key=loop_length) if loops else None
             self.lengths[i] = loop_length(main) if main is not None else 0.0
             self._pts.append(resample_loop(main, 48) if main is not None else surf.V[[self.top]])
@@ -210,6 +221,7 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
     loops = [target.loop(lv) for lv in levels]
     u = levels / target.D
     want = np.array([loop_length(p) for p in loops]) / g.stitch_w_cm
+    base = want.copy()
     if correction is not None:
         want = want * correction(u)
     if counts is None:
@@ -218,6 +230,7 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
         raise ValueError("counts do not match the number of rounds")
     else:
         counts = list(counts)
+    counts = plausible(counts, base, step)
     # where the seam (first stitch of each round) runs: start on the side of the second axis
     _, axes = target.surf.principal_axes()
     ref = target.surf.V[target.seed] + 1e3 * axes[1]
@@ -237,6 +250,39 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
     chain = [seed_p[None]] + points + [top_p[None]]
     path = sum(float(cKDTree(a).query(b)[0].mean()) for a, b in zip(chain, chain[1:]))
     return GeoPlan(counts, levels, points, keys, path, row_scale)
+
+
+# A round's stitch count stays within these factors of the model's own circumference there (in
+# stitches). The simulator lets extra fabric bunch up cheaply, so an optimizer can find patterns
+# that ruffle (many more stitches than the circumference) or pull tight (far fewer) and still
+# score well; real crochet looks wrong long before that. Stuffing stretches stitches about 5%.
+COUNT_BAND = (0.7, 1.25)
+
+
+def plausible(counts: list[int], circumference: np.ndarray, step: int = 1) -> list[int]:
+    """Clamp counts to ``COUNT_BAND`` times the circumference (the first rounds may always
+    make 6 and 12), keeping multiples of ``step`` and at most doubling or halving per round."""
+    lo_f, hi_f = COUNT_BAND
+    n = list(counts)
+    q = max(step, 1)
+    n[0] = q if q > 1 else int(min(max(n[0], 4), 10))  # the magic ring
+    for i in range(1, len(n)):
+        c = circumference[i]
+        if q == 1:
+            lo = max(3, int(np.floor(lo_f * c)))
+            hi = max(int(np.ceil(hi_f * c)), 12 if i == 1 else 0, lo)
+        else:  # multiples of q: those within 20% of the circumference, else the nearest one
+            lo, hi = int(np.ceil(0.8 * c / q)) * q, int(np.floor(1.2 * c / q)) * q
+            if lo > hi:
+                lo = hi = max(q, int(round(c / q)) * q)
+            lo, hi = max(lo, q), max(hi, q, 12 if i == 1 else 0)
+        n[i] = int(min(max(n[i], lo), hi))
+    for i in range(1, len(n)):  # keep it workable: at most double or halve
+        n[i] = int(min(max(n[i], -(-n[i - 1] // 2)), 2 * n[i - 1]))
+        if q > 1:
+            n[i] = max(q, int(round(n[i] / q)) * q)
+            n[i] = int(min(max(n[i], -(-n[i - 1] // 2)), 2 * n[i - 1]))
+    return n
 
 
 def to_pattern(p: GeoPlan, name: str, terms: Terms) -> Pattern:
@@ -527,7 +573,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         raise ValueError(
             "this model branches (for example arms, legs or ears): from every start point tried, the "
             f"rounds split into separate loops (first at {lv.min():.1f} cm from the start). Crochet each "
-            "part as its own piece (split the model into parts, or give a start point with --start)."
+            "part as its own piece: --pieces auto (the default) cuts it into pieces with sewing instructions."
         )
     good.sort()
     top = [s for _, s, _ in good[: cfg["top"]]]
@@ -535,6 +581,9 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     # 2. spacing and count style for each of those: the correction rule (cheap) ...
     spacings = ["uniform", "curvature"] if spacing == "auto" else [spacing]
     steps = [6, 1] if step == "auto" else [int(step)]
+    widest = max(GeoTarget(surf, s, gauge, hand).lengths.max() for s in top) / gauge.stitch_w_cm
+    if step == "auto" and widest < 18:
+        steps = [1]  # a small piece: multiples of 6 would jump between 6 and 12 stitches
     combos = [(s, sp_, st) for s in top for sp_ in spacings for st in steps]
     say(f"trying {len(combos)} spacing / count combination(s)")
     out = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, st, sp_, fabric) for s, sp_, st in combos], jobs)
@@ -578,11 +627,23 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     best.history = [(len(best.counts), best.fit)] if not best.history else best.history
     best.sims_total = total
     best.pattern = _with_notes(best.pattern, best.counts, True)
-    best.warnings = list(surf.warnings) + dent_warnings(best) + shape_warnings(best)
+    best.warnings = list(surf.warnings) + dent_warnings(best) + shape_warnings(best) + _small_part_notes(
+        GeoTarget(surf, best.seed, gauge, hand), where)
     problems = errors(check(best.pattern))
     if problems:
         raise AssertionError(f"generated pattern failed its own check: {problems}")
     return best
+
+
+def _small_part_notes(t: GeoTarget, where) -> list[str]:
+    """Side parts too thin to crochet in rounds (under 6 stitches around): the rounds pass them by."""
+    out: list[np.ndarray] = []
+    for c in t.small_parts:
+        if all(np.linalg.norm(c - o) > 1.0 for o in out):
+            out.append(c)
+    return [f"a small part near ({where(c)}) is too thin to crochet in rounds (under {MIN_PART_STITCHES} "
+            "stitches around) and is left out: embroider it, or make it as a small separate piece "
+            "(for example a cone) and sew it on." for c in out[:4]]
 
 
 def _fmt(p) -> str:
@@ -605,7 +666,8 @@ def dent_warnings(res: GeoResult, threshold: float = 0.03) -> list[str]:
     if bad.sum() < 0.002 * len(surf.V):
         return []
     rounds = np.searchsorted(res.levels, res.phi[bad]) + 1
-    lo, hi = int(rounds.min()), int(min(rounds.max(), len(res.counts)))
+    hi = int(min(rounds.max(), len(res.counts)))
+    lo = min(int(rounds.min()), hi)
     depth = float(outward[bad].max())
     where = f"round {lo}" if lo == hi else f"rounds {lo}-{hi}"
     return [f"the model has a hollow around {where} that stuffing will push out (by up to "

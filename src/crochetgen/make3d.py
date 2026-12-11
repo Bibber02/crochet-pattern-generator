@@ -81,17 +81,22 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             terms: Terms = Terms.US, name: str | None = None, axis: str = "auto", start: str = "auto",
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
             compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
-            jobs: int | None = None, stitches: str = "sc", out_dir: str | Path | None = None) -> Result3D:
+            jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
+            out_dir: str | Path | None = None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
-    both when the model is round and keeps the closer simulated result."""
+    both when the model is round and keeps the closer simulated result.
+
+    ``pieces`` (meshes only): ``auto`` makes a model that branches (arms, legs, ears) in separate
+    pieces with sewing instructions, ``split`` always cuts off parts that stick out and branch,
+    ``one`` refuses a branching model. A model made in pieces returns an ``AssemblyResult``."""
     gauge = gauge or DEFAULT_AMI_GAUGE
     if mesh is not None and method != "profile":
         return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms,
                           name=name, axis=axis, start=start, step=step, iterations=iterations,
                           target_strain=target_strain, compression=compression, method=method,
                           spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
-                          out_dir=out_dir)
+                          pieces=pieces, out_dir=out_dir)
     ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                               height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
                                               start="bottom" if start == "auto" else start, step=step,
@@ -140,11 +145,29 @@ def _seed_from(start: str, surf: Surface, transform) -> int | None:
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
-               stitches="sc") -> Result3D:
+               stitches="sc", pieces="auto"):
     name = name or path.stem
     surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                    detail_cm=min(0.25, gauge.stitch_h_cm / 2))
     seed = _seed_from(start, surf, transform)
+    if pieces != "one" and seed is None:
+        from .pieces3d import needs_split, split_model
+
+        if pieces == "split" or needs_split(surf, gauge):
+            say = log or (lambda *_: None)
+            say("the model branches: cutting it into pieces")
+            split = split_model(surf, gauge, log=log)
+            if len(split.pieces) > 1:
+                from .assembly3d import make_assembly, write_assembly_files
+
+                res = make_assembly(split, gauge, name=name, terms=terms, effort=effort, hand=hand,
+                                    target_strain=target_strain, compression=compression, jobs=jobs,
+                                    stitches=stitches, log=log, step=step, spacing=spacing,
+                                    iterations=iterations)
+                res.warnings = list(surf.warnings) + res.warnings
+                if out_dir is not None:
+                    write_assembly_files(Path(out_dir), name, res)
+                return res
     geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
                         iterations=iterations, effort=effort, hand=hand, target_strain=target_strain,
                         compression=compression, log=log, jobs=jobs, stitches=stitches,

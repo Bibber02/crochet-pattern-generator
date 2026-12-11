@@ -93,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
                         "normal a few minutes, thorough up to half an hour for a large piece")
     m.add_argument("--stitches", choices=["sc", "mixed"], default="sc",
                    help="3D model: mixed lets the optimizer use taller stitches (hdc, dc) where they help")
+    m.add_argument("--pieces", choices=["auto", "split", "one"], default="auto",
+                   help="3D model: auto = make a model with arms, legs or ears in separate pieces with "
+                        "sewing instructions when it needs it, split = always cut off parts that stick out, "
+                        "one = a single piece only")
     m.add_argument("--calibration", type=Path, help="calibration.json from 'crochetgen calibrate'")
     m.add_argument("--jobs", type=int, help="processor cores to use (default: all, up to 8)")
     m.add_argument("--terms", choices=["US", "UK"], default="US")
@@ -209,7 +213,7 @@ def _ami(a) -> int:
                       gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,
-                      out_dir=a.out)
+                      pieces=a.pieces, out_dir=a.out)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
