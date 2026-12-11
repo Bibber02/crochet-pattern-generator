@@ -11,6 +11,10 @@ scores it against the input.
 
 Plan and research: see the project plan document.
 
+**Just want to use it?** Install the app (Windows installer or Mac disk image, see
+[Getting the app](#getting-the-app)) and read [docs/how-to-use.md](docs/how-to-use.md).
+No command line needed.
+
 ## Status: milestone 1 (foundation)
 
 - Pattern model with rows, rounds, repeats and colour changes
@@ -207,6 +211,32 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
 - The report lists stitches per yarn and how closely the yarns match the model's colours;
   `colors.png` shows the simulated piece in yarn colours. `--colors 0` ignores the colours
 
+## Status: milestone 7 (an easy desktop app)
+
+- A normal app window: pick a picture or a 3D model (or a simple shape), a few plain
+  settings, **Make the pattern**, then read it, look at the pictures, open the PDF and save
+- The work runs on a background thread with a progress bar; errors are shown as plain messages
+- Settings are remembered between uses
+- Bundled with PyInstaller, so Python doesn't need to be installed separately
+- `build-app.yml` builds a **Windows installer** (Inno Setup, per user, no admin password)
+  and a **Mac .dmg** for Apple Silicon, and runs the bundled app's self-test
+  (`--selftest FOLDER`) on each before uploading
+- Headless tests for the jobs and the window (`tests/test_app*.py`)
+
+## Getting the app
+
+- **From GitHub**: open the repository's **Actions** tab, then **Build the app**, then the
+  latest green run. Download *Crochet-Pattern-Maker-Windows* or *Crochet-Pattern-Maker-Mac*
+  from its **Artifacts**. A version tag (`git tag v0.7.0 && git push --tags`) also puts
+  both on a **Release** page.
+- **From source**: `pip install -e ".[app]"`, then run `crochetgen-app`.
+- **Build it yourself**: `pip install ".[build]"`, then `pyinstaller packaging/crochet.spec`.
+  On Windows, `iscc packaging\windows-installer.iss` makes the installer.
+
+The apps are not code-signed. The first time, Windows says "Windows protected your PC"
+(click **More info**, then **Run anyway**), and macOS asks you to allow the app in
+**System Settings → Privacy & Security** (**Open Anyway**). See [docs/how-to-use.md](docs/how-to-use.md).
+
 ## Install and run
 
 ```
@@ -272,3 +302,6 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |
+| `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
+| `app/window.py` | The app window |
+| `app/__main__.py` | Starts the app; `--selftest FOLDER` checks a bundled build |
