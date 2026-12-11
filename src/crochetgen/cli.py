@@ -91,12 +91,24 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--effort", choices=["quick", "normal", "thorough"], default="normal",
                    help="3D model: how hard to search (start points, optimizer budget). quick ~1 min, "
                         "normal a few minutes, thorough up to half an hour for a large piece")
+    m.add_argument("--stitches", choices=["sc", "mixed"], default="sc",
+                   help="3D model: mixed lets the optimizer use taller stitches (hdc, dc) where they help")
+    m.add_argument("--calibration", type=Path, help="calibration.json from 'crochetgen calibrate'")
+    m.add_argument("--jobs", type=int, help="processor cores to use (default: all, up to 8)")
     m.add_argument("--terms", choices=["US", "UK"], default="US")
     m.add_argument("--name")
     m.add_argument("--quiet", action="store_true", help="do not print progress")
     m.add_argument("--out", type=Path, default=Path("out"))
 
+    c = sub.add_parser("calibrate", help="fit the simulator to measured test pieces")
+    c.add_argument("--make-tests", type=Path, metavar="DIR", help="write the test pieces and a measurements file")
+    c.add_argument("--measurements", type=Path, help="the filled-in measurements.json")
+    c.add_argument("--gauge", default="18x20", help="your flat sc swatch, stitches x rows per 10 cm")
+    c.add_argument("--out", type=Path, default=Path("calibration.json"))
+
     a = ap.parse_args(argv)
+    if a.cmd == "calibrate":
+        return _calibrate(a)
     if a.cmd == "chart":
         return _chart(a)
     if a.cmd == "ami":
@@ -153,9 +165,40 @@ def _chart(a) -> int:
     return 1 if res.problems else 0
 
 
+def _calibrate(a) -> int:
+    from .calibrate import fit, make_tests
+
+    if a.make_tests:
+        for p in make_tests(a.make_tests, a.gauge):
+            print(f"wrote {p}")
+        print("Make the pieces, fill in measurements.json, then run: crochetgen calibrate --measurements "
+              f"{a.make_tests / 'measurements.json'}")
+        return 0
+    if not a.measurements:
+        print("error: give --make-tests DIR or --measurements FILE", file=sys.stderr)
+        return 2
+    try:
+        cal = fit(a.measurements, log=lambda m: print(m, file=sys.stderr))
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    cal.save(a.out)
+    print(f"wrote {a.out}: simulated test pieces now within {cal.fitted_error * 100:.1f}% (rms) of the measured ones")
+    return 0
+
+
 def _ami(a) -> int:
     from .chart2d import Gauge
     from .make3d import make_3d
+
+    strain, compression, gauge = 0.05, 0.5, Gauge.parse(a.gauge) if a.gauge else None
+    if a.calibration:
+        from .calibrate import Calibration
+
+        cal = Calibration.load(a.calibration)
+        cal.apply()
+        strain, compression = cal.target_strain, cal.compression
+        gauge = gauge or cal.gauge_obj()
 
     if a.mesh is None and a.start not in ("auto", "top", "bottom"):
         print("error: --start x,y,z needs --mesh", file=sys.stderr)
@@ -163,9 +206,9 @@ def _ami(a) -> int:
     log = None if a.quiet else (lambda msg: print(f"  {msg}", file=sys.stderr, flush=True))
     try:
         res = make_3d(shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
-                      gauge=Gauge.parse(a.gauge) if a.gauge else None, terms=Terms(a.terms), name=a.name,
+                      gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
-                      iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, log=log,
+                      iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,
                       out_dir=a.out)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

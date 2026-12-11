@@ -80,8 +80,8 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             width_cm: float | None = None, height_cm: float | None = None, gauge: Gauge | None = None,
             terms: Terms = Terms.US, name: str | None = None, axis: str = "auto", start: str = "auto",
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
-            method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
-            out_dir: str | Path | None = None) -> Result3D:
+            compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
+            jobs: int | None = None, stitches: str = "sc", out_dir: str | Path | None = None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
     both when the model is round and keeps the closer simulated result."""
@@ -89,12 +89,14 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
     if mesh is not None and method != "profile":
         return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms,
                           name=name, axis=axis, start=start, step=step, iterations=iterations,
-                          target_strain=target_strain, method=method, spacing=spacing, hand=hand, log=log,
-                          effort=effort, out_dir=out_dir)
+                          target_strain=target_strain, compression=compression, method=method,
+                          spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
+                          out_dir=out_dir)
     ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                               height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
                                               start="bottom" if start == "auto" else start, step=step,
-                                              iterations=iterations, target_strain=target_strain)
+                                              iterations=iterations, target_strain=target_strain,
+                                              compression=compression)
     text = write(ami.pattern)
     sharp = sharp_rounds(ami)
     report = _report(ami, gauge, chosen, sharp, warnings)
@@ -104,11 +106,11 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
 
 
 def _make_round(*, shape, profile, mesh, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
-                target_strain):
+                target_strain, compression=0.5):
     prof, warnings, auto_name = load_shape(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                            height_cm=height_cm, axis=axis, start=start)
     name = name or auto_name
-    kw = dict(name=name, terms=terms, iterations=iterations, target_strain=target_strain)
+    kw = dict(name=name, terms=terms, iterations=iterations, target_strain=target_strain, compression=compression)
     if step == "auto":
         # Easy-to-follow counts (multiples of 6) unless they cost visible accuracy.
         even = make_amigurumi(prof, gauge, step=6, **kw)
@@ -137,13 +139,15 @@ def _seed_from(start: str, surf: Surface, transform) -> int | None:
 
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
-               target_strain, method, spacing, hand, log, effort, out_dir) -> Result3D:
+               target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
+               stitches="sc") -> Result3D:
     name = name or path.stem
     surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                    detail_cm=min(0.25, gauge.stitch_h_cm / 2))
     seed = _seed_from(start, surf, transform)
     geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
-                        iterations=iterations, effort=effort, hand=hand, target_strain=target_strain, log=log,
+                        iterations=iterations, effort=effort, hand=hand, target_strain=target_strain,
+                        compression=compression, log=log, jobs=jobs, stitches=stitches,
                         coords=lambda p: p / transform[1] + transform[0])
     chosen_method = "rounds along distance lines from the start point"
     round_note = None
@@ -157,6 +161,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                 ami, _, _, chosen = _make_round(shape=None, profile=None, mesh=path, gauge=gauge, terms=terms,
                                                 name=name, axis=axis, start="bottom", step=step,
                                                 iterations=iterations, target_strain=target_strain,
+                                                compression=compression,
                                                 width_cm=None, height_cm=mp.profile.height * transform[1])
                 fit, X, vd = surface_fit(surf, ami.sim)
                 profile_sims = 2 * iterations if step == "auto" else iterations

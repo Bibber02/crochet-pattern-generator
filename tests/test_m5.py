@@ -5,7 +5,7 @@ import trimesh
 
 from crochetgen import check, errors, parse
 from crochetgen.cli import main
-from crochetgen.geodesic3d import GeoTarget, make_geodesic, place_stitches, plan, surface_fit, to_pattern
+from crochetgen.geodesic3d import EFFORT, GeoTarget, make_geodesic, place_stitches, plan, surface_fit, to_pattern
 from crochetgen.make3d import DEFAULT_AMI_GAUGE as G
 from crochetgen.make3d import make_3d
 from crochetgen.mesh3d import Surface, close_holes, load_surface, loop_length
@@ -165,3 +165,17 @@ def test_count_search_keeps_counts_workable(sphere_surface):
     count_search(obj, r, budget=6)
     for res in obj.cache.values():
         assert _ok(res.counts, 6) and all(c % 6 == 0 for c in res.counts)
+
+
+def test_parallel_search_with_several_optimizers(sphere_surface):
+    s = sphere_surface
+    saved = dict(EFFORT["normal"])
+    EFFORT["normal"]["budget"] = 12  # keep the test short
+    try:
+        r = make_geodesic(s, G, seed=int(np.argmin(s.V[:, 2])), step=1, spacing="uniform", iterations=3,
+                          methods=["rule+counts", "hybrid"], jobs=2)
+    finally:
+        EFFORT["normal"].update(saved)
+    assert r.sims_total > 3
+    assert sum("simulations)" in t for t in r.tried) == 2
+    assert not errors(check(r.pattern))

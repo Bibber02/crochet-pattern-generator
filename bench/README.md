@@ -50,16 +50,73 @@ point sampling), each refined with the rule.
 Judging start points by their first simulation alone picked a poor one on 3 models, so each
 start point now gets the full rule before the best few go on.
 
+# Study 2: gradients, stitch heights, fabric, parallel search (December 2026)
+
+Ideas borrowed from shape reconstruction and inflatable / garment design:
+
+- **Adjoint gradients.** One extra sparse solve after each simulation gives how the score
+  changes with every stitch's rest length (checked against finite differences, within a few
+  percent). That points at which rounds need more or fewer stitches and which rounds should
+  be taller.
+- **Exact rounding.** Dynamic programming over whole stitch counts (each round at most
+  doubles or halves the last) instead of rounding each round on its own.
+- **Gradient-guided search ("inverse").** From the gradient, try whole-number patterns along
+  the downhill direction, the 6 single-round changes predicted to help most, and taller
+  stitch variants; keep the best, repeat until nothing helps.
+- **Stitch heights.** Rounds may mix sc, hdc and dc in readable runs of at least 3
+  (`--stitches mixed`).
+- **Learned stand-in.** CMA-ES that asks a Gaussian process which of its candidates are
+  worth simulating.
+- **Fabric model and calibration.** Shear and bending springs, and `crochetgen calibrate` to
+  fit them (with stretch, compression and row height) to measured test pieces.
+- **Parallel search.** Independent candidates run on separate processor cores.
+
+Average (geometric) of each method's score divided by the best any method found, 8 models:
+
+| method | 80 simulations | 160 simulations |
+|---|---|---|
+| rule only | 2.25 | |
+| CMA-ES after the rule | 1.42 | |
+| CMA-ES with the learned stand-in | 1.35 | |
+| gradient-guided search alone | 1.51 | 1.66 |
+| combined (study 1) | 1.26 | **1.13** |
+| combined + gradient-guided | 1.28 | |
+| rule + count search | **1.16** | 1.14 |
+| hybrid (rule, gradient-guided, count search, CMA-ES) | 1.26 | 1.16 |
+| **three of them side by side, keep the best** | | **1.01** (worst 1.05) |
+
+- The gradient-guided search is the fastest start: it reaches study 1's results in 20 to 50
+  simulations instead of 80 (sphere 0.020 to 0.012, pear 0.042 to 0.023, flat ellipsoid
+  0.102 to 0.062 in about 40), but then stalls, because whole-number counts make the
+  surface it walks on jagged. It works best as the opening move of the hybrid.
+- The learned stand-in helps CMA-ES (1.42 to 1.35) but not enough to beat count search.
+- No single method wins everywhere, but each model is won by one of three different ones.
+  Running combined, rule + count search and hybrid side by side on separate cores and
+  keeping the best is within 5% of the best result on every model, at no extra waiting time
+  on a 4-core machine.
+- Taller stitches helped a little on the bean (0.0196 to 0.0179) and not elsewhere: they are
+  an option (`--stitches mixed`), not the default.
+- Best scores so far: sphere 0.0056, egg 0.0098, peanut 0.0051, lopsided 0.0054, bean
+  0.0168, dented 0.0111, flat ellipsoid 0.0361, pear 0.0131.
+
+Speed (pear, 591 stitches, 4 cores): the first version of the default search took 17 minutes.
+Profiling showed the simulation itself was a minority of the time: tracing distance lines
+(now vectorised, 20x faster), the round-spacing walk (now remembered between candidates),
+the shape comparison (fewer alignment points, model samples made once) and, most of all,
+worker processes started by forking, which on Linux inherited multithreaded maths libraries
+and ran slower than one process. With fresh ("spawn") workers the same search, with the same
+result (score 0.017), takes 1.5 minutes.
+
 ## Defaults chosen (`--effort`)
 
-| effort | start points | optimized | simulations per optimized candidate |
+| effort | start points | optimized | optimizers, simulations each |
 |---|---|---|---|
 | quick | 6 axis ends | best start point, rule only | 4-10 |
-| normal (default) | 16 | best 2 start points; best even and best exact combination | 80 |
-| thorough | 32 | best 3 start points; best even and best exact combination | 200 |
+| normal (default) | 16 | best 2 start points; best even and best exact combination | combined, rule + count search, hybrid: 80 each |
+| thorough | 32 | best 3 start points; best even and best exact combination | the same three, 160 each |
 
-With `normal`, a 600 to 700 stitch piece takes about 7 minutes on one core. Pear: score 0.042
-(milestone 5) to 0.018; dented ball: 0.012 to 0.009.
+Pear on 4 cores: quick 10 s (score 0.041), normal 90 s (0.017). The optimizers run side by
+side, so more cores means less waiting.
 
 Caveat: this optimizes against the simulator. How well the simulator matches real crochet
 still has to be measured on real test pieces.

@@ -84,9 +84,30 @@ def theta_from_state(state) -> np.ndarray:
 
 # ------------------------------------------------------------------ CMA-ES
 
+class GPSurrogate:
+    """A small Gaussian-process regression (RBF kernel) on the scores seen so far: a cheap
+    stand-in for the simulator, used only to decide which candidates are worth simulating."""
+
+    def __init__(self, X: np.ndarray, y: np.ndarray):
+        self.mu, self.sd = X.mean(axis=0), X.std(axis=0) + 1e-9
+        Z = (X - self.mu) / self.sd
+        d = np.sqrt(((Z[:, None] - Z[None]) ** 2).sum(-1))
+        self.ell = float(np.median(d[d > 0])) if (d > 0).any() else 1.0
+        self.Z, self.ym = Z, float(y.mean())
+        K = np.exp(-0.5 * (d / self.ell) ** 2) + 1e-4 * np.eye(len(Z))
+        self.alpha = np.linalg.solve(K, y - self.ym)
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        Z = (X - self.mu) / self.sd
+        d = np.sqrt(((Z[:, None] - self.Z[None]) ** 2).sum(-1))
+        return self.ym + np.exp(-0.5 * (d / self.ell) ** 2) @ self.alpha
+
+
 def cma(obj: Objective, theta0: np.ndarray, *, sigma: float = 0.08, budget: int = 60, seed: int = 0,
-        lam: int | None = None) -> np.ndarray:
-    """(mu/mu_w, lambda)-CMA-ES (Hansen's tutorial form). Stops after ``budget`` new simulations."""
+        lam: int | None = None, surrogate: bool = False) -> np.ndarray:
+    """(mu/mu_w, lambda)-CMA-ES (Hansen's tutorial form). Stops after ``budget`` new simulations.
+    ``surrogate``: draw three times as many candidates and simulate only the ones a Gaussian
+    process fitted to all scores so far predicts to be best (surrogate-assisted pre-selection)."""
     rng = np.random.default_rng(seed)
     n = len(theta0)
     lam = lam or 4 + int(3 * np.log(n))
@@ -108,16 +129,27 @@ def cma(obj: Objective, theta0: np.ndarray, *, sigma: float = 0.08, budget: int 
     if budget <= 0:
         return m
     best_theta, best_f = m.copy(), obj(theta_plan(obj, m))
+    archive_x, archive_f = [m.copy()], [best_f]
     while obj.sims - start < budget and gen < 6 * budget:
         gen += 1
-        z = rng.standard_normal((lam, n))
-        y = z @ (B * D).T
-        x = m + sigma * y
+        if surrogate and len(archive_x) >= 2 * n + 2:
+            z = rng.standard_normal((3 * lam, n))
+            y = z @ (B * D).T
+            x = m + sigma * y
+            pred = GPSurrogate(np.array(archive_x), np.array(archive_f)).predict(x)
+            keep = np.argsort(pred)[:lam]
+            y, x = y[keep], x[keep]
+        else:
+            z = rng.standard_normal((lam, n))
+            y = z @ (B * D).T
+            x = m + sigma * y
         f = []
         for xi in x:
             if obj.sims - start >= budget:  # out of simulations part-way through a generation
                 break
             f.append(obj(theta_plan(obj, xi)))
+            archive_x.append(xi.copy())
+            archive_f.append(f[-1])
             if f[-1] < best_f:
                 best_f, best_theta = f[-1], xi.copy()
         if len(f) < lam:
@@ -220,6 +252,10 @@ def run_method(target: GeoTarget, method: str, *, step: int, spacing: str, budge
         r = refine(target, iterations=10, **rkw)
         obj.add(r, len(r.history))
         cma(obj, theta_from_state(r.state), sigma=0.04, budget=budget - obj.sims, seed=seed)
+    elif method == "rule+scma":
+        r = refine(target, iterations=10, **rkw)
+        obj.add(r, len(r.history))
+        cma(obj, theta_from_state(r.state), sigma=0.04, budget=budget - obj.sims, seed=seed, surrogate=True)
     elif method == "rule+counts":
         r = refine(target, iterations=10, **rkw)
         obj.add(r, len(r.history))
@@ -231,6 +267,19 @@ def run_method(target: GeoTarget, method: str, *, step: int, spacing: str, budge
         count_search(obj, obj.best, budget=budget - obj.sims)
     elif method == "portfolio":
         portfolio(obj, target, budget=budget, seed=seed, rkw=rkw)
+    elif method in ("hybrid", "hybrid-sc"):
+        hybrid(obj, target, budget=budget, seed=seed, rkw=rkw, heights=method == "hybrid")
+    elif method in ("inverse", "inverse-sc"):
+        from .inverse3d import inverse_stuffing
+
+        r = refine(target, iterations=10, **rkw)
+        obj.add(r, len(r.history))
+        inverse_stuffing(obj, r, budget=budget - obj.sims, heights=method == "inverse")
+    elif method in ("portfolio+inverse", "portfolio+inverse-sc"):
+        from .inverse3d import inverse_stuffing
+
+        portfolio(obj, target, budget=budget // 2, seed=seed, rkw=rkw)
+        inverse_stuffing(obj, obj.best, budget=budget - obj.sims, heights=not method.endswith("-sc"))
     else:
         raise ValueError(method)
     return obj
@@ -255,3 +304,31 @@ def portfolio(obj: Objective, target: GeoTarget, *, budget: int, seed: int = 0, 
         obj.add(r, len(r.history))
     cma(obj, theta_from_state(_best_state(obj)), sigma=0.04, budget=(budget - obj.sims) // 2, seed=seed)
     count_search(obj, obj.best, budget=budget - obj.sims)
+
+
+def hybrid(obj: Objective, target: GeoTarget, *, budget: int, seed: int = 0, rkw: dict, heights: bool = True) -> None:
+    """Gradient-guided search first (cheap, big steps), then the round-count search, then a
+    restart of the rule or CMA-ES from the best, in turns, until the budget is used. Each stage
+    stops by itself when it is stuck, so no simulations are wasted on a dead end."""
+    from .inverse3d import inverse_stuffing
+
+    rng = np.random.default_rng(seed)
+    r = refine(target, iterations=10, **rkw)
+    obj.add(r, len(r.history))
+    turn = 0
+    while obj.sims < budget:
+        before, used = obj.best.fit.score, obj.sims
+        inverse_stuffing(obj, obj.best, budget=budget - obj.sims, heights=heights)
+        count_search(obj, obj.best, budget=min(budget - obj.sims, 30))
+        if obj.sims < budget:
+            chunk = min(budget - obj.sims, 16)
+            if turn % 2 == 0:
+                cma(obj, theta_from_state(_best_state(obj)), sigma=0.04, budget=chunk, seed=seed + turn)
+            else:
+                th = theta_from_state(_best_state(obj)) + rng.normal(0, 0.06, K_CTRL + 1)
+                st = (CTRL_U, np.exp(th[:K_CTRL]), float(np.exp(th[K_CTRL])))
+                r = refine(target, iterations=min(10, chunk), start=st, **rkw)
+                obj.add(r, len(r.history))
+        turn += 1
+        if obj.sims == used:  # nothing could even be tried
+            break

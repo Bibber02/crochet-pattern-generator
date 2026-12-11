@@ -131,13 +131,34 @@ crochetgen ami --mesh model.obj --height-cm 10 --start 0,0,-5 --counts even --ou
 in the model's own coordinates. `--hand left` mirrors lopsided pieces for left-handed crochet.
 `--method profile` forces the milestone 4 method.
 
-### Optimizer study
+### Optimizer studies
 
-The search now uses a combined optimizer (the correction rule, restarts, CMA-ES and a search
-on the round counts directly) and start points spread over the whole model. On 8 benchmark
-models it gets patterns on average about twice as close as the milestone 5 rule. Details and
-numbers: [bench/README.md](bench/README.md). `--effort quick|normal|thorough` sets how hard it
-searches (normal: a few minutes per piece).
+The search uses start points spread over the whole model and, on separate processor cores
+side by side, three different optimizers (a combined one with the correction rule, restarts
+and CMA-ES; a search on the round counts directly; and a gradient-guided search that asks the
+simulator which rounds need more or fewer stitches). The best result wins. On 8 benchmark
+models this is within 5% of the best any method found on every model, and on average about
+two to three times closer than the milestone 5 rule. Details and numbers:
+[bench/README.md](bench/README.md).
+
+- `--effort quick|normal|thorough`: how hard to search. A 600-stitch piece on 4 cores:
+  quick 10 seconds, normal (default) 1.5 minutes, thorough a few minutes
+- `--jobs N`: processor cores to use (default: all, up to 8)
+- `--stitches mixed`: rounds may mix sc with taller hdc and dc in runs of at least 3, where
+  that brings the shape closer (default `sc`)
+- `--calibration calibration.json`: use a fitted fabric model (see below)
+
+### Calibration from test pieces
+
+The simulator's fabric (how far stitches stretch under stuffing, how easily they bunch up,
+shear, bending and row height) can be fitted to real pieces:
+
+```
+crochetgen calibrate --make-tests tests_out/          # 3 small test patterns, PDF, measurements.json
+# crochet them, stuff them, fill in measurements.json (gauge swatch, length and width of each)
+crochetgen calibrate --measurements tests_out/measurements.json --out calibration.json
+crochetgen ami --mesh model.stl --height-cm 10 --calibration calibration.json --out piece/
+```
 
 ## Install and run
 
@@ -191,10 +212,13 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `pdf.py` | Printable PDF |
 | `profile3d.py` | Outlines of round shapes: built-ins, outline files, meshes |
 | `amigurumi.py` | Outline to rounds, then simulate, compare and refine |
-| `simulate.py` | Stuffed-piece simulator (springs plus stuffing pressure) |
+| `simulate.py` | Stuffed-piece simulator (springs plus stuffing pressure, stitch heights, shear and bending), and its gradients |
 | `render3d.py` | Outline comparison and 3D preview images |
 | `mesh3d.py` | Model cleanup, heat-method distance, distance lines, surface distance |
 | `geodesic3d.py` | Model to rounds along distance lines, stitch placement, 3D fit, search and refine |
-| `optimize3d.py` | Optimizers for the 3D search: CMA-ES, round-count search, restarts, start points |
+| `optimize3d.py` | Optimizers for the 3D search: CMA-ES (optionally with a learned stand-in), round-count search, restarts, hybrid, start points |
+| `inverse3d.py` | Gradient-guided search: exact count rounding, stitch heights, score gradients |
+| `parallel.py` | Runs independent candidates on several processor cores |
+| `calibrate.py` | Test pieces and fitting the fabric model to measured pieces |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |

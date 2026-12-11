@@ -27,6 +27,11 @@ class Surface:
     warnings: list[str] = field(default_factory=list)
     _cache: dict = field(default_factory=dict, repr=False)
 
+    def __getstate__(self):  # solver factorizations cannot be sent to other processes
+        state = dict(self.__dict__)
+        state["_cache"] = {}
+        return state
+
     # ------------------------------------------------------------ basic measures
     @property
     def face_normals(self) -> np.ndarray:
@@ -173,30 +178,41 @@ class Surface:
         fi = np.nonzero(cut)[0]
         if len(fi) == 0:
             return []
-        point_of: dict[tuple[int, int], np.ndarray] = {}
-        nxt: dict[tuple[int, int], tuple[int, int]] = {}
-        g = self._gradients(phi)[fi]
-        fn = self.face_normals[fi]
-        for row, f in enumerate(fi):
-            keys, pts = [], []
-            for a, b in ((0, 1), (1, 2), (2, 0)):
-                va, vb = val[F[f, a]], val[F[f, b]]
-                if (va > 0) != (vb > 0):
-                    i, j = F[f, a], F[f, b]
-                    key = (min(i, j), max(i, j))
-                    t = va / (va - vb)
-                    p = V[i] + t * (V[j] - V[i])
-                    point_of[key] = p
-                    keys.append(key)
-                    pts.append(p)
-            if len(keys) != 2:
-                continue
-            # orient the segment along normal x gradient
-            d = pts[1] - pts[0]
-            if np.dot(d, np.cross(fn[row], g[row])) >= 0:
-                nxt[keys[0]] = keys[1]
-            else:
-                nxt[keys[1]] = keys[0]
+        Fc = F[fi]
+        vc = val[Fc]
+        pos = vc > 0
+        # the two edges of each cut face where the sign changes, in the order (0,1), (1,2), (2,0)
+        ea, eb = np.array([0, 1, 2]), np.array([1, 2, 0])
+        crosses = pos[:, ea] != pos[:, eb]
+        ok = crosses.sum(axis=1) == 2
+        Fc, vc, crosses, fi = Fc[ok], vc[ok], crosses[ok], fi[ok]
+        first = np.argmax(crosses, axis=1)
+        second = 2 - np.argmax(crosses[:, ::-1], axis=1)
+        rows = np.arange(len(fi))
+        nV = len(V)
+
+        def edge_point(e):
+            i, j = Fc[rows, ea[e]], Fc[rows, eb[e]]
+            va, vb = vc[rows, ea[e]], vc[rows, eb[e]]
+            t = (va / (va - vb))[:, None]
+            return np.minimum(i, j) * nV + np.maximum(i, j), V[i] + t * (V[j] - V[i])
+
+        k0, p0 = edge_point(first)
+        k1, p1 = edge_point(second)
+        # gradient of phi on the cut faces only, and the way round: along normal x gradient
+        A0, A1, A2 = V[Fc[:, 0]], V[Fc[:, 1]], V[Fc[:, 2]]
+        fn = np.cross(A1 - A0, A2 - A0)
+        fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-300)
+        g = np.zeros((len(fi), 3))
+        for i in range(3):
+            j, k = (i + 1) % 3, (i + 2) % 3
+            g += phi[Fc[:, i]][:, None] * np.cross(fn, V[Fc[:, k]] - V[Fc[:, j]])
+        fwd = np.einsum("ij,ij->i", p1 - p0, np.cross(fn, g)) >= 0
+        src = np.where(fwd, k0, k1).tolist()
+        dst = np.where(fwd, k1, k0).tolist()
+        nxt = dict(zip(src, dst))
+        point_of = dict(zip(k0.tolist(), p0))
+        point_of.update(zip(k1.tolist(), p1))
         loops = []
         seen = set()
         for start in list(nxt):
@@ -380,18 +396,28 @@ def _point_triangle(p, a, b, c):
     return out
 
 
-def surface_distance(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) -> np.ndarray:
-    """Distance from each point to the surface (to the closest point on any triangle)."""
+def closest_points(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) -> tuple[np.ndarray, np.ndarray]:
+    """(distance, closest point) on the surface for each point."""
     cent = surf.V[surf.F].mean(axis=1)
     tree = tree or cKDTree(cent)
     k = min(k, len(surf.F))
     _, cand = tree.query(points, k=k)
+    cand = cand.reshape(len(points), -1)
     best = np.full(len(points), np.inf)
-    for j in range(k):
+    where = np.zeros_like(points)
+    for j in range(cand.shape[1]):
         f = surf.F[cand[:, j]]
         q = _point_triangle(points, surf.V[f[:, 0]], surf.V[f[:, 1]], surf.V[f[:, 2]])
-        best = np.minimum(best, np.linalg.norm(points - q, axis=1))
-    return best
+        d = np.linalg.norm(points - q, axis=1)
+        better = d < best
+        best[better] = d[better]
+        where[better] = q[better]
+    return best, where
+
+
+def surface_distance(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) -> np.ndarray:
+    """Distance from each point to the surface (to the closest point on any triangle)."""
+    return closest_points(points, surf, k, tree)[0]
 
 
 def nearest_vertex(surf: Surface, point) -> int:

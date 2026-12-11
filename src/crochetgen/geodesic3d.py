@@ -96,27 +96,36 @@ class GeoTarget:
         fine_pts = [self.surf.V[[self.seed]]] + self._pts + [self.surf.V[[self.top]]]
         grid = np.r_[0.0, self.fine, self.D]
 
+        trees: dict[int, cKDTree] = self.__dict__.setdefault("_trees", {})
+        memo: dict[tuple[int, int], float] = self.__dict__.setdefault("_chords", {})
+
+        def chord(k: int, j: int) -> float:  # mean straight distance from line k to line j
+            if (k, j) not in memo:
+                if k not in trees:
+                    trees[k] = cKDTree(fine_pts[k])
+                memo[(k, j)] = float(trees[k].query(fine_pts[j])[0].mean())
+            return memo[(k, j)]
+
+        last = len(grid) - 1
+
         def walk(c: float) -> tuple[list[float], float]:
             out, k, steps = [], 0, 0.0
-            a = fine_pts[0]
             while True:
                 j, prev, d_prev = k + 1, k, 0.0
                 while j < len(grid):
-                    d = float(cKDTree(a).query(fine_pts[j])[0].mean())
+                    d = chord(k, j)
                     if d >= c:
                         break
                     prev, d_prev = j, d
                     j += 1
                 if j >= len(grid):  # the far end is less than one step away
-                    d_end = float(cKDTree(a).query(fine_pts[-1])[0].mean())
-                    return out, steps + d_end / c
-                d_j = float(cKDTree(a).query(fine_pts[j])[0].mean())
+                    return out, steps + chord(k, last) / c
+                d_j = chord(k, j)
                 t = (c - d_prev) / max(d_j - d_prev, 1e-12)
                 lv = grid[prev] + t * (grid[j] - grid[prev])
                 out.append(lv)
                 steps += 1
                 k = j if t > 0.5 else prev
-                a = fine_pts[k]
 
         _, total = walk(step_cm)
         gaps = max(3, int(round(total)))
@@ -254,8 +263,12 @@ def surface_fit(target: Surface, sim: SimResult, guide: np.ndarray | None = None
     distances both ways. Returns the fit, the aligned simulated positions, and the distance
     from each simulated vertex to the model."""
     X0 = sim.positions.copy()
-    T = target.sample(n, seed=1)
-    tree_t = cKDTree(T)
+    key = ("fit_samples", n)
+    if key not in target._cache:  # the model's samples and their search tree, made once
+        T = target.sample(n, seed=1)
+        target._cache[key] = (T, cKDTree(T))
+    T, tree_t = target._cache[key]
+    size0 = float(np.ptp(T, axis=0).max())
     starts = []
     if guide is not None:  # the stitches' planned positions on the model
         R, t = _kabsch(X0[: len(guide)], guide)
@@ -270,14 +283,17 @@ def surface_fit(target: Surface, sim: SimResult, guide: np.ndarray | None = None
             starts.append((X0 - cs) @ R.T + ct)
     best = None
     for X in starts:
-        S = Surface(X, sim.triangles).sample(n // 2, seed=2)
+        S = Surface(X, sim.triangles).sample(n // 6, seed=2)
+        last = np.inf
         for _ in range(30):  # ICP
-            _, j = tree_t.query(S)
+            dist, j = tree_t.query(S)
+            err = dist.mean()
+            if last - err < 1e-6 * size0:  # settled
+                break
+            last = err
             R, t = _kabsch(S, T[j])
             S = S @ R.T + t
             X = X @ R.T + t
-            if np.linalg.norm(R - np.eye(3)) < 1e-7 and np.linalg.norm(t) < 1e-7:
-                break
         err = tree_t.query(S)[0].mean()
         if best is None or err < best[0]:
             best = (err, X)
@@ -415,32 +431,77 @@ def seed_candidates(surf: Surface, min_gap: float) -> list[int]:
 
 
 # How hard to search. Chosen from the optimizer study (bench/README.md): more start points
-# help on some shapes, and the combined optimizer beats the correction rule alone everywhere.
+# help on some shapes, and no single optimizer wins everywhere, but running three different
+# ones side by side (one per processor core) and keeping the best comes within 5% of the best
+# result any method found on every benchmark model.
 EFFORT = {
-    "quick": dict(seeds=0, top=1, method="rule", budget=10),
-    "normal": dict(seeds=16, top=2, method="portfolio", budget=80),
-    "thorough": dict(seeds=32, top=3, method="portfolio", budget=200),
+    "quick": dict(seeds=0, top=1, methods=[], budget=0),
+    "normal": dict(seeds=16, top=2, methods=["portfolio", "rule+counts", "hybrid-sc"], budget=80),
+    "thorough": dict(seeds=32, top=3, methods=["portfolio", "rule+counts", "hybrid-sc"], budget=160),
 }
+
+
+def _use_fabric(fabric: dict) -> None:
+    from . import simulate as S
+
+    S.FABRIC.clear()
+    S.FABRIC.update(fabric)
+
+
+def _screen_job(args):
+    """Worker: one start point, checked for branches and refined with the correction rule."""
+    surf, seed, gauge, hand, kw, iterations, step, spacing, fabric = args
+    _use_fabric(fabric)
+    t = GeoTarget(surf, seed, gauge, hand)
+    if t.branches:
+        return seed, None, 0
+    r = refine(t, step=step, spacing=spacing, iterations=iterations, **kw)
+    r.target = None  # the caller has the surface; keep the result small
+    return seed, r, len(r.history)
+
+
+def _optimize_job(args):
+    """Worker: the full optimizer for one start point, spacing and count style."""
+    from .optimize3d import run_method
+
+    surf, seed, gauge, hand, kw, method, step, spacing, budget, fabric = args
+    _use_fabric(fabric)
+    t = GeoTarget(surf, seed, gauge, hand)
+    obj = run_method(t, method, step=step, spacing=spacing, budget=budget, **kw)
+    r = obj.best
+    r.target = None
+    return seed, r, obj.sims
 
 
 def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms: Terms = Terms.US,
                   seed: int | None = None, step: str | int = "auto", spacing: str = "auto",
                   iterations: int = 10, effort: str = "normal", hand: str = "right",
-                  target_strain: float = 0.05, compression: float = 0.5, log=None, coords=None) -> GeoResult:
+                  target_strain: float = 0.05, compression: float = 0.5, log=None, coords=None,
+                  jobs: int | None = None, methods: list[str] | None = None,
+                  stitches: str = "sc") -> GeoResult:
     """Search start points, round spacings and count styles, optimize the most promising, and
     return the closest result.
 
     1. Start points: the ends of the model's axes plus points spread evenly over it (``effort``);
-       each gets a short run of the correction rule, and the best few go on.
+       each gets the correction rule, and the best few go on.
     2. For each of those, both spacings and both count styles get the correction rule; the best
-       with multiples of 6 and the best with exact counts then get the full optimizer (restarts of
-       the rule, CMA-ES and a direct search on the round counts) for ``effort``'s budget.
+       with multiples of 6 and the best with exact counts then get each of ``effort``'s optimizers
+       (``methods`` overrides which) with its budget, side by side.
+       ``stitches="mixed"`` also lets the gradient search use taller stitches (hdc, dc) in places.
     3. Multiples of 6 are kept when they are nearly as close as exact counts.
-    ``iterations`` caps the correction rule's passes (``effort="quick"`` uses only the rule).
+    Independent runs go to ``jobs`` processor cores (default: all, up to 8).
     """
-    from .optimize3d import fps_seeds, run_method
+    from . import simulate as S
+    from .optimize3d import fps_seeds
+    from .parallel import pmap
 
-    cfg = EFFORT[effort]
+    fabric = dict(S.FABRIC)
+
+    cfg = dict(EFFORT[effort])
+    if methods is not None:
+        cfg["methods"] = list(methods)
+    if stitches == "mixed" and cfg["methods"]:
+        cfg["methods"] = cfg["methods"] + ["hybrid"]
     say = log or (lambda *_: None)
     where = (lambda p: _fmt(coords(p))) if coords else _fmt
     kw = dict(name=name, terms=terms, target_strain=target_strain, compression=compression)
@@ -451,63 +512,60 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         seeds = seed_candidates(surf, 4 * gauge.stitch_h_cm)
         if cfg["seeds"] > len(seeds):
             seeds = fps_seeds(surf, cfg["seeds"], first=seeds)
-    targets: list[GeoTarget] = []
-    for s in seeds:
-        t = GeoTarget(surf, s, gauge, hand)
-        if t.branches:
+    # 1. start points: the correction rule from each, keep the best few
+    say(f"trying {len(seeds)} start point(s)")
+    screened = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, 1, "uniform", fabric) for s in seeds], jobs)
+    good = []
+    for s, r, n in screened:
+        if r is None:
             tried.append(f"start at ({where(surf.V[s])}): the rounds split in two (branches), skipped")
-            continue
-        targets.append(t)
-    if not targets:
+        else:
+            tried.append(f"start at ({where(surf.V[s])}): score {r.fit.score:.3f}")
+            good.append((r.fit.score, s, n))
+    if not good:
         lv = GeoTarget(surf, seeds[0], gauge, hand).branch_levels()
         raise ValueError(
             "this model branches (for example arms, legs or ears): from every start point tried, the "
             f"rounds split into separate loops (first at {lv.min():.1f} cm from the start). Crochet each "
             "part as its own piece (split the model into parts, or give a start point with --start)."
         )
-    # 1. start points: the correction rule from each, keep the best few
-    if len(targets) > 1:
-        scored = []
-        for t in targets:
-            r = refine(t, step=1, spacing="uniform", iterations=iterations, **kw)
-            tried.append(f"start at ({where(surf.V[t.seed])}): score {r.fit.score:.3f}")
-            say(tried[-1])
-            scored.append((r.fit.score, t))
-        scored.sort(key=lambda z: z[0])
-        top = [t for _, t in scored[: cfg["top"]]]
-    else:
-        top = targets
+    good.sort()
+    top = [s for _, s, _ in good[: cfg["top"]]]
+    sims = sum(n for _, _, n in screened)
     # 2. spacing and count style for each of those: the correction rule (cheap) ...
     spacings = ["uniform", "curvature"] if spacing == "auto" else [spacing]
     steps = [6, 1] if step == "auto" else [int(step)]
+    combos = [(s, sp_, st) for s in top for sp_ in spacings for st in steps]
+    say(f"trying {len(combos)} spacing / count combination(s)")
+    out = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, st, sp_, fabric) for s, sp_, st in combos], jobs)
     results = []
-    for t in top:
-        for sp_ in spacings:
-            for st in steps:
-                r = refine(t, step=st, spacing=sp_, iterations=iterations, **kw)
-                label = f"start at ({where(surf.V[t.seed])}), " if len(top) > 1 else ""
-                tried.append(f"{label}{sp_} spacing, {'multiples of 6' if st == 6 else 'exact counts'}: "
-                             f"score {r.fit.score:.3f}")
-                say(tried[-1])
-                results.append((r, len(r.history), t))
+    for (s, sp_, st), (_, r, n) in zip(combos, out):
+        label = f"start at ({where(surf.V[s])}), " if len(top) > 1 else ""
+        tried.append(f"{label}{sp_} spacing, {'multiples of 6' if st == 6 else 'exact counts'}: "
+                     f"score {r.fit.score:.3f}")
+        results.append((r, n, s))
     # ... then the full optimizer on the most promising: the best with multiples of 6 and the best
     # with exact counts, so the choice between them stays fair
-    if cfg["method"] != "rule":
+    if cfg["methods"]:
         finals = []
         for st in steps:
             cands = [z for z in results if z[0].step == st]
             if cands:
                 finals.append(min(cands, key=lambda z: z[0].fit.score))
-        for r0, _, t in finals:
-            obj = run_method(t, cfg["method"], step=r0.step, spacing=r0.spacing, budget=cfg["budget"], **kw)
-            r = obj.best
+        work = [(r0, s, m) for r0, _, s in finals for m in cfg["methods"]]
+        say(f"optimizing {len(finals)} candidate(s) with {len(cfg['methods'])} optimizer(s), "
+            f"{cfg['budget']} simulations each")
+        jobs_in = [(surf, s, gauge, hand, kw, m, r0.step, r0.spacing, cfg["budget"], fabric) for r0, s, m in work]
+        for (r0, _, m), (s, r, n) in zip(work, pmap(_optimize_job, jobs_in, jobs)):
             r.history = [(len(r.counts), r.fit)]
-            tried.append(f"optimized ({obj.sims} simulations): {r0.spacing} spacing, "
+            tried.append(f"{m} ({n} simulations): {r0.spacing} spacing, "
                          f"{'multiples of 6' if r0.step == 6 else 'exact counts'}: score {r0.fit.score:.3f} "
                          f"-> {r.fit.score:.3f}")
             say(tried[-1])
-            results.append((r, obj.sims, t))
-    total = sum(n for _, n, _ in results)
+            results.append((r, n, s))
+    total = sims + sum(n for _, n, _ in results)
+    for r, _, _ in results:
+        r.target = surf
     rs = [r for r, _, _ in results]
     best_exact = min(rs, key=lambda r: r.fit.score)
     even = [r for r in rs if r.step == 6]
