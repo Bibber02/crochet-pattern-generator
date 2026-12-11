@@ -2,7 +2,8 @@
 
 bean (bent, with a hollow side), lopsided (a bump on one side), dented (a hollow), triaxial
 (flatter one way: stuffing rounds it out), horns (two horns on a ball: made in 3 pieces),
-teddy (body and head with ears, arms and legs: made in 7 pieces; needs `pip install scikit-image`).
+teddy.ply (body and head with ears, arms and legs, in colours: made in 7 pieces; needs
+`pip install scikit-image`).
 """
 from pathlib import Path
 
@@ -61,6 +62,15 @@ def teddy():
     m = max(m.split(only_watertight=False), key=lambda p: len(p.faces))
     if m.volume < 0:
         m.invert()
+    # colours: light brown, a cream belly and muzzle, dark brown ears and feet
+    v = m.vertices
+    rgb = np.tile([176, 122, 70], (len(v), 1))
+    belly = ((v[:, 0] / 1.7) ** 2 + ((v[:, 2] - 0.0) / 2.2) ** 2 < 1) & (v[:, 1] < -1.2)
+    muzzle = ((v[:, 0] / 0.9) ** 2 + ((v[:, 2] - 3.9) / 0.7) ** 2 < 1) & (v[:, 1] < -1.5)
+    dark = (v[:, 2] > 5.75) & (np.abs(v[:, 0]) > 0.9) | (v[:, 2] < -4.6)
+    rgb[belly | muzzle] = [240, 226, 196]
+    rgb[dark] = [92, 58, 34]
+    m.visual = trimesh.visual.ColorVisuals(m, vertex_colors=np.c_[rgb, np.full(len(v), 255)].astype(np.uint8))
     return m
 
 
@@ -74,5 +84,5 @@ if __name__ == "__main__":
         except ImportError:
             print(k, "skipped: pip install scikit-image to make it")
             continue
-        m.export(out / f"{k}.stl")
+        m.export(out / (f"{k}.ply" if k == "teddy" else f"{k}.stl"))  # PLY keeps the teddy's colours
         print(k, m.is_watertight, m.extents.round(2))

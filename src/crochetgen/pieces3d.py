@@ -390,10 +390,10 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3) -
             Vp, Fp, cap_p = cap(Vp, Fp, lp, detail)
             Vr, Fr, _ = cap(Vr, Fr, lr, detail)
             tip_new = int(np.argmin(np.linalg.norm(Vp - tip_pt, axis=1)))
-            pieces.append(Piece(Surface(Vp, Fp), tip_new, cap=cap_p))
+            pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p))
             joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv))
             say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
-            rest = Surface(Vr, Fr)
+            rest = Surface(Vr, Fr, paint=surf.paint)
             cut_any = True
         if not cut_any or not needs_split(rest, gauge):
             break

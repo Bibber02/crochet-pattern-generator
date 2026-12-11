@@ -97,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="3D model: auto = make a model with arms, legs or ears in separate pieces with "
                         "sewing instructions when it needs it, split = always cut off parts that stick out, "
                         "one = a single piece only")
+    m.add_argument("--colors", type=int, help="3D model with colours or a texture: yarn colours to use "
+                   "(default: as few as match the model, up to 6; 0 = ignore the model's colours)")
+    m.add_argument("--yarns", type=Path, help="3D model with colours: file of yarns to choose from "
+                   "(lines like 'Cream #f5ecd7')")
     m.add_argument("--calibration", type=Path, help="calibration.json from 'crochetgen calibrate'")
     m.add_argument("--jobs", type=int, help="processor cores to use (default: all, up to 8)")
     m.add_argument("--terms", choices=["US", "UK"], default="US")
@@ -208,12 +212,15 @@ def _ami(a) -> int:
         print("error: --start x,y,z needs --mesh", file=sys.stderr)
         return 2
     log = None if a.quiet else (lambda msg: print(f"  {msg}", file=sys.stderr, flush=True))
+    from .chart2d import Yarn
+
+    yarns3d = Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None
     try:
         res = make_3d(shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
                       gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,
-                      pieces=a.pieces, out_dir=a.out)
+                      pieces=a.pieces, colors=a.colors, yarns=yarns3d, out_dir=a.out)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

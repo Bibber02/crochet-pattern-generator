@@ -50,6 +50,7 @@ class AssemblyResult:
     report: str
     warnings: list[str] = field(default_factory=list)
     split: Split | None = None
+    painted: object = None
 
 
 def _signature(p: Piece, j: Join | None) -> np.ndarray:
@@ -101,7 +102,7 @@ def placement(parent: GeoResult, loop: np.ndarray) -> tuple[int, int, tuple[int,
 def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms.US, effort: str = "normal",
                   hand: str = "right", target_strain: float = 0.05, compression: float = 0.5,
                   jobs: int | None = None, stitches: str = "sc", log=None, step="auto", spacing="auto",
-                  iterations: int = 10) -> AssemblyResult:
+                  iterations: int = 10, paint=None, colors: int | None = None, yarns=None) -> AssemblyResult:
     say = log or (lambda *_: None)
     groups = twins(split)
     # the main piece first, then the parts from largest to smallest
@@ -115,10 +116,13 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
         p = split.pieces[g[0]]
         label = p.label if len(g) == 1 else _pair_label(split, g)
         say(f"piece {letter} ({label}){' x' + str(len(g)) if len(g) > 1 else ''}: {len(p.surf.V)} points")
+        from .make3d import color_cost, color_seeds
+
         geo = make_geodesic(p.surf, gauge, name=f"{name}, piece {letter}", terms=terms, seed=p.tip,
                             step=step, spacing=spacing, iterations=iterations, effort=effort, hand=hand,
                             target_strain=target_strain, compression=compression, log=log, jobs=jobs,
-                            stitches=stitches)
+                            stitches=stitches, extra_cost=color_cost(paint, colors, yarns),
+                            extra_seeds=color_seeds(p.surf, paint, colors, yarns) if p.tip is None else ())
         open_after = None
         if g[0] in join_of:
             lv = join_of[g[0]].child_level
@@ -128,6 +132,11 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
         results.append(PieceResult(letter, label, len(g), list(g), geo, open_after))
         for i in g:
             letter_of[i] = letter
+    painted = None
+    if paint is not None:
+        from .paint3d import paint_results
+
+        painted = paint_results([r.geo for r in results], paint, n_colors=colors, yarns=yarns)
     by_letter = {r.letter: r for r in results}
     places = []
     seen: dict[str, int] = {}
@@ -142,12 +151,18 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
         seen[child.letter] = seen.get(child.letter, 0) + 1
         nth = seen[child.letter] if child.count > 1 else 0
         places.append(Placement(child.letter, nth, parent.letter, cr, cs, rr, loop_length(loop), child.open_after))
-    text = _text(name, terms, results, places)
+    text = _text(name, terms, results, places, painted)
     report = _report(name, gauge, results, places, split)
+    if painted is not None:
+        from .paint3d import color_report
+
+        report = report.rstrip("\n") + "\n\n" + "\n".join(color_report(painted, [r.count for r in results])) + "\n"
     warnings = list(split.notes)
     for r in results:
         warnings += r.geo.warnings
-    return AssemblyResult(results, places, text, report, warnings, split)
+    out = AssemblyResult(results, places, text, report, warnings, split)
+    out.painted = painted
+    return out
 
 
 def _pair_label(split: Split, g: list[int]) -> str:
@@ -161,13 +176,15 @@ def _pair_label(split: Split, g: list[int]) -> str:
     return "part (" + ", ".join(common or ["side"]) + ")"
 
 
-def _text(name: str, terms: Terms, results: list[PieceResult], places: list[Placement]) -> str:
+def _text(name: str, terms: Terms, results: list[PieceResult], places: list[Placement], painted=None) -> str:
     total = sum(r.count for r in results)
-    lines = [f"Pattern: {name}", f"Terms: {terms.value}",
-             f"Pieces: {total} ({len(results)} different)", ""]
+    lines = [f"Pattern: {name}", f"Terms: {terms.value}"]
+    if painted is not None:
+        lines.append("Colors: " + ", ".join(f"{k} = {v}" for k, v in painted.palette.header().items()))
+    lines += [f"Pieces: {total} ({len(results)} different)", ""]
     for r in results:
         body = write(r.geo.pattern).split("\n")
-        body = [ln for ln in body if not ln.startswith(("Pattern:", "Terms:"))]
+        body = [ln for ln in body if not ln.startswith(("Pattern:", "Terms:", "Colors:"))]
         while body and not body[0].strip():
             body.pop(0)
         lines.append(f"Piece {r.letter}: {r.label}" + (f", make {r.count}" if r.count > 1 else ""))
@@ -246,6 +263,11 @@ def write_assembly_files(out: Path, name: str, res: AssemblyResult) -> None:
         _, axes = g.target.principal_axes()
         compare_image(g.target.V, g.target.F, g.aligned, g.sim.triangles, g.vdist, axes=axes,
                       title=f"piece {r.letter}: model vs simulated").save(pdir / f"{r.letter}_compare.png")
+        if res.painted is not None:
+            from .make3d import _write_colors
+
+            _write_colors(pdir / f"{r.letter}_colors.png", g, res.painted, res.pieces.index(r),
+                          f"piece {r.letter}")
     page = _text_pages(name, res.report, size=15)[0]
     y = MARGIN + 50 + int(15 * 1.45) * (len(res.report.splitlines()) + 1)
     room = PAGE[1] - y - MARGIN

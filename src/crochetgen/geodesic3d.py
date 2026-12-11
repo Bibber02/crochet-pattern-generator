@@ -277,6 +277,15 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1) -> li
                 lo = hi = max(q, int(round(c / q)) * q)
             lo, hi = max(lo, q), max(hi, q, 12 if i == 1 else 0)
         n[i] = int(min(max(n[i], lo), hi))
+    # a dip or bump in the counts that the model's own circumference does not have is an
+    # artefact of the search (the simulator lets it pass): level it out
+    for _ in range(2):
+        for i in range(1, len(n) - 1):
+            c = circumference
+            if n[i] < min(n[i - 1], n[i + 1]) and c[i] >= 0.97 * min(c[i - 1], c[i + 1]):
+                n[i] = min(n[i - 1], n[i + 1])
+            elif n[i] > max(n[i - 1], n[i + 1]) and c[i] <= 1.03 * max(c[i - 1], c[i + 1]):
+                n[i] = max(n[i - 1], n[i + 1])
     for i in range(1, len(n)):  # keep it workable: at most double or halve
         n[i] = int(min(max(n[i], -(-n[i - 1] // 2)), 2 * n[i - 1]))
         if q > 1:
@@ -524,7 +533,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
                   iterations: int = 10, effort: str = "normal", hand: str = "right",
                   target_strain: float = 0.05, compression: float = 0.5, log=None, coords=None,
                   jobs: int | None = None, methods: list[str] | None = None,
-                  stitches: str = "sc") -> GeoResult:
+                  stitches: str = "sc", extra_cost=None, extra_seeds: list[int] = ()) -> GeoResult:
     """Search start points, round spacings and count styles, optimize the most promising, and
     return the closest result.
 
@@ -536,6 +545,8 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
        ``stitches="mixed"`` also lets the gradient search use taller stitches (hdc, dc) in places.
     3. Multiples of 6 are kept when they are nearly as close as exact counts.
     Independent runs go to ``jobs`` processor cores (default: all, up to 8).
+    ``extra_cost(plan)`` is added to the shape score when ranking start points and results (used
+    to prefer rounds that each stay one colour).
     """
     from . import simulate as S
     from .optimize3d import fps_seeds
@@ -556,6 +567,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         seeds = [seed]
     else:
         seeds = seed_candidates(surf, 4 * gauge.stitch_h_cm)
+        seeds += [int(s) for s in extra_seeds if s not in seeds]
         if cfg["seeds"] > len(seeds):
             seeds = fps_seeds(surf, cfg["seeds"], first=seeds)
     # 1. start points: the correction rule from each, keep the best few
@@ -566,8 +578,10 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         if r is None:
             tried.append(f"start at ({where(surf.V[s])}): the rounds split in two (branches), skipped")
         else:
-            tried.append(f"start at ({where(surf.V[s])}): score {r.fit.score:.3f}")
-            good.append((r.fit.score, s, n))
+            extra = extra_cost(r.plan) if extra_cost else 0.0
+            tried.append(f"start at ({where(surf.V[s])}): score {r.fit.score:.3f}"
+                         + (f" + {extra:.3f} for colour changes" if extra_cost else ""))
+            good.append((r.fit.score + extra, s, n))
     if not good:
         lv = GeoTarget(surf, seeds[0], gauge, hand).branch_levels()
         raise ValueError(
@@ -616,12 +630,13 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     for r, _, _ in results:
         r.target = surf
     rs = [r for r, _, _ in results]
-    best_exact = min(rs, key=lambda r: r.fit.score)
+    cost = {id(r): r.fit.score + (extra_cost(r.plan) if extra_cost else 0.0) for r in rs}
+    best_exact = min(rs, key=lambda r: cost[id(r)])
     even = [r for r in rs if r.step == 6]
     best = best_exact
     if even:
-        best_even = min(even, key=lambda r: r.fit.score)
-        if best_even.fit.score <= max(1.3 * best_exact.fit.score, best_exact.fit.score + 0.008):
+        best_even = min(even, key=lambda r: cost[id(r)])
+        if cost[id(best_even)] <= max(1.3 * cost[id(best_exact)], cost[id(best_exact)] + 0.008):
             best = best_even
     best.tried = tried
     best.history = [(len(best.counts), best.fit)] if not best.history else best.history

@@ -26,6 +26,7 @@ class Result3D:
     pattern_text: str
     report: str
     warnings: list[str]
+    painted: object = None  # paint3d.Painted when the model's colours were used
 
 
 def load_shape(*, shape: str | None = None, profile: str | Path | None = None, mesh: str | Path | None = None,
@@ -82,21 +83,25 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
             compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
             jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
-            out_dir: str | Path | None = None) -> Result3D:
+            colors: int | None = None, yarns=None, out_dir: str | Path | None = None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
     both when the model is round and keeps the closer simulated result.
 
     ``pieces`` (meshes only): ``auto`` makes a model that branches (arms, legs, ears) in separate
     pieces with sewing instructions, ``split`` always cuts off parts that stick out and branch,
-    ``one`` refuses a branching model. A model made in pieces returns an ``AssemblyResult``."""
+    ``one`` refuses a branching model. A model made in pieces returns an ``AssemblyResult``.
+
+    ``colors`` (meshes with colours or a texture): how many yarn colours to use (None: as few as
+    match the model, up to 6; 0: ignore the model's colours); ``yarns``: a list of ``Yarn`` to
+    choose from."""
     gauge = gauge or DEFAULT_AMI_GAUGE
     if mesh is not None and method != "profile":
         return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms,
                           name=name, axis=axis, start=start, step=step, iterations=iterations,
                           target_strain=target_strain, compression=compression, method=method,
                           spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
-                          pieces=pieces, out_dir=out_dir)
+                          pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir)
     ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                               height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
                                               start="bottom" if start == "auto" else start, step=step,
@@ -145,10 +150,13 @@ def _seed_from(start: str, surf: Surface, transform) -> int | None:
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
-               stitches="sc", pieces="auto"):
+               stitches="sc", pieces="auto", colors=None, yarns=None):
     name = name or path.stem
     surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                    detail_cm=min(0.25, gauge.stitch_h_cm / 2))
+    paint = surf.paint if colors != 0 else None
+    if paint is not None and method == "auto":
+        method = "geodesic"  # colours are placed on the stitches' positions on the model
     seed = _seed_from(start, surf, transform)
     if pieces != "one" and seed is None:
         from .pieces3d import needs_split, split_model
@@ -163,7 +171,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                 res = make_assembly(split, gauge, name=name, terms=terms, effort=effort, hand=hand,
                                     target_strain=target_strain, compression=compression, jobs=jobs,
                                     stitches=stitches, log=log, step=step, spacing=spacing,
-                                    iterations=iterations)
+                                    iterations=iterations, paint=paint, colors=colors, yarns=yarns)
                 res.warnings = list(surf.warnings) + res.warnings
                 if out_dir is not None:
                     write_assembly_files(Path(out_dir), name, res)
@@ -171,7 +179,8 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
                         iterations=iterations, effort=effort, hand=hand, target_strain=target_strain,
                         compression=compression, log=log, jobs=jobs, stitches=stitches,
-                        coords=lambda p: p / transform[1] + transform[0])
+                        coords=lambda p: p / transform[1] + transform[0],
+                        extra_cost=color_cost(paint, colors, yarns), extra_seeds=color_seeds(surf, paint, colors, yarns))
     chosen_method = "rounds along distance lines from the start point"
     round_note = None
     profile_sims = 0
@@ -203,16 +212,62 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         if out_dir is not None:
             _write_mesh_files(Path(out_dir), name, surf, ami.pattern, ami.sim, X, vd, text, report)
         return res
+    painted = None
+    if paint is not None:
+        from .paint3d import paint_results
+
+        painted = paint_results([geo], paint, n_colors=colors, yarns=yarns)
     text = write(geo.pattern)
     chosen = (f"{chosen_method}; {geo.spacing} row spacing; "
               + ("multiples of 6" if geo.step == 6 else "exact counts"))
     report = _report_mesh(name, surf, gauge, geo.counts, geo.sim, geo.fit, geo.sims_total + profile_sims,
                           chosen, geo.tried,
                           geo.warnings, hand)
+    if painted is not None:
+        from .paint3d import color_report
+
+        report = report.rstrip("\n") + "\n\n" + "\n".join(color_report(painted)) + "\n"
     res = Result3D(geo, text, report, geo.warnings)
+    res.painted = painted
     if out_dir is not None:
         _write_mesh_files(Path(out_dir), name, surf, geo.pattern, geo.sim, geo.aligned, geo.vdist, text, report)
+        if painted is not None:
+            _write_colors(Path(out_dir) / "colors.png", geo, painted, 0, name)
     return res
+
+
+COLOR_CHANGE_COST = 0.008  # score added per colour change per round (about 1% shape error per change)
+
+
+def color_cost(paint, colors=None, yarns=None):
+    """Ranking extra for a coloured model: prefer start points whose rounds each stay one colour."""
+    if paint is None:
+        return None
+    from .paint3d import color_changes, model_palette
+
+    pal = model_palette(paint, colors, yarns)
+    if len(pal.letters) < 2:
+        return None
+    return lambda plan: COLOR_CHANGE_COST * color_changes(plan.points, paint, pal)
+
+
+def color_seeds(surf, paint, colors=None, yarns=None) -> list[int]:
+    """Start points in the middle of each colour region (for rounds that follow its edge)."""
+    if paint is None:
+        return []
+    from .paint3d import model_palette, region_centres
+
+    pal = model_palette(paint, colors, yarns)
+    return region_centres(surf, paint, pal) if len(pal.letters) > 1 else []
+
+
+def _write_colors(path: Path, geo, painted, k: int, title: str) -> None:
+    from .render3d import colored_preview
+
+    rgb = [painted.palette.rgb[lab] for lab in painted.labels[k]]
+    _, axes = geo.target.principal_axes()
+    colored_preview(geo.aligned, geo.sim.triangles, geo.sim.rounds, rgb, axes=axes,
+                    title=f"{title}: simulated, in yarn colours").save(path)
 
 
 def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, sims, chosen, tried, warnings,

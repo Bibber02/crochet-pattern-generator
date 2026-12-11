@@ -26,10 +26,12 @@ class Surface:
     F: np.ndarray  # (m, 3) faces, outward-facing
     warnings: list[str] = field(default_factory=list)
     _cache: dict = field(default_factory=dict, repr=False)
+    paint: object = field(default=None, repr=False)  # the model's colours (paint3d.Paint), if any
 
     def __getstate__(self):  # solver factorizations cannot be sent to other processes
         state = dict(self.__dict__)
         state["_cache"] = {}
+        state["paint"] = None  # workers do not need the colours (a texture can be large)
         return state
 
     # ------------------------------------------------------------ basic measures
@@ -279,6 +281,9 @@ def load_surface(path: str | Path, *, height_cm: float | None = None, width_cm: 
     if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
         raise ValueError("could not read a triangle mesh from the file")
     warnings: list[str] = []
+    from .paint3d import read_paint
+
+    paint = read_paint(mesh)
     mesh.merge_vertices()
     mesh.update_faces(mesh.nondegenerate_faces())
     mesh.update_faces(mesh.unique_faces())
@@ -324,7 +329,9 @@ def load_surface(path: str | Path, *, height_cm: float | None = None, width_cm: 
         F = np.asarray(F)
     if len(F) > 400_000:
         warnings.append("very detailed mesh: this will be slow")
-    return Surface(V, F, warnings), (centre, scale)
+    if paint is not None:
+        paint.V = (paint.V - centre) * scale
+    return Surface(V, F, warnings, paint=paint), (centre, scale)
 
 
 def close_holes(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
@@ -396,8 +403,10 @@ def _point_triangle(p, a, b, c):
     return out
 
 
-def closest_points(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) -> tuple[np.ndarray, np.ndarray]:
-    """(distance, closest point) on the surface for each point."""
+def closest_points(points: np.ndarray, surf: "Surface", k: int = 12, tree=None,
+                   return_face: bool = False):
+    """(distance, closest point) on the surface for each point, and with ``return_face`` the
+    triangle it lies on."""
     cent = surf.V[surf.F].mean(axis=1)
     tree = tree or cKDTree(cent)
     k = min(k, len(surf.F))
@@ -405,6 +414,7 @@ def closest_points(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) 
     cand = cand.reshape(len(points), -1)
     best = np.full(len(points), np.inf)
     where = np.zeros_like(points)
+    face = np.zeros(len(points), dtype=np.int64)
     for j in range(cand.shape[1]):
         f = surf.F[cand[:, j]]
         q = _point_triangle(points, surf.V[f[:, 0]], surf.V[f[:, 1]], surf.V[f[:, 2]])
@@ -412,6 +422,9 @@ def closest_points(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) 
         better = d < best
         best[better] = d[better]
         where[better] = q[better]
+        face[better] = cand[better, j]
+    if return_face:
+        return best, where, face
     return best, where
 
 

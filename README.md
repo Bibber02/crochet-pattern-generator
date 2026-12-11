@@ -185,11 +185,27 @@ ring at its tip, and sewn on.
 
 ```
 python examples/make_models.py        # the teddy needs: pip install scikit-image
-crochetgen ami --mesh examples/models/teddy.stl --height-cm 12 --name Teddy --out teddy/
+crochetgen ami --mesh examples/models/teddy.ply --height-cm 12 --name Teddy --out teddy/
 ```
 
 `--pieces auto` (default) splits only models that need it, `--pieces split` always cuts off
 parts that stick out, `--pieces one` keeps a single piece (and refuses a branching model).
+
+### Colours from the model
+
+A model file with colours (per vertex or per face, as in PLY, OBJ or GLB, or a texture picture,
+as in GLB or OBJ with a material) gets a pattern with colour changes:
+
+- Each stitch takes the model's colour where it sits on the model (for a texture, the exact
+  point of the picture there)
+- The colours become yarns: as few as match the model (up to 6), `--colors N`, or the closest
+  of your own yarns with `--yarns yarns.txt` (lines like `Cream #f5ecd7`); all pieces share them
+- Cleanup: no lone stitches of a colour inside a round, and rounds that only move from one band
+  colour to the next are worked in one colour, so stripes change at the start of a round
+- Start points in the middle of each colour region are tried, and each start point is judged on
+  shape plus colour changes per round: a striped ball starts at a pole, not on its side
+- The report lists stitches per yarn and how closely the yarns match the model's colours;
+  `colors.png` shows the simulated piece in yarn colours. `--colors 0` ignores the colours
 
 ## Install and run
 
@@ -253,5 +269,6 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `calibrate.py` | Test pieces and fitting the fabric model to measured pieces |
 | `pieces3d.py` | Splitting a branching model: tips, where each part ends, cutting and capping |
 | `assembly3d.py` | One pattern per piece, matching pieces, sewing instructions, assembly picture |
+| `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |

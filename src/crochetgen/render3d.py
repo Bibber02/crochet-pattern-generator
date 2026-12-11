@@ -178,3 +178,33 @@ def pieces_image(surfaces: list[tuple[np.ndarray, np.ndarray]], labels: list[str
         d.rectangle([x, yy, x + 14, yy + 14], fill=PIECE_COLORS[i % len(PIECE_COLORS)])
         d.text((x + 20, yy + 1), lab, fill=(0, 0, 0))
     return im
+
+
+def colored_preview(positions: np.ndarray, triangles: np.ndarray, rounds: list[list[int]],
+                    stitch_rgb: list[np.ndarray], *, axes: np.ndarray | None = None, panel: int = 420,
+                    title: str = "") -> Image.Image:
+    """The simulated piece in its yarn colours, from the front and the back."""
+    rgb_v = np.full((len(positions), 3), 200.0)
+    for idx, rgb in zip(rounds, stitch_rgb):
+        n = min(len(idx), len(rgb))
+        rgb_v[np.asarray(idx[:n])] = rgb[:n]
+    # nodes without a stitch (ring centre, closing point): colour of the nearest stitch round
+    ring = [i for r in rounds for i in r]
+    if ring:
+        rgb_v[[i for i in range(len(positions)) if i not in set(ring)]] = rgb_v[ring].mean(axis=0)
+    tri_rgb = rgb_v[triangles].mean(axis=1)
+    c = positions.mean(axis=0)
+    base = np.eye(3) if axes is None else np.array([axes[1], axes[2], axes[0]])
+    x = (positions - c) @ base.T
+    ext = max(np.ptp(x, axis=0).max(), 1e-9)
+    s = panel * 0.85 / ext
+    im = Image.new("RGB", (2 * panel, panel + 30), "white")
+    d = ImageDraw.Draw(im)
+    if title:
+        d.text((10, 8), title, fill=(0, 0, 0))
+    for k, turn in enumerate((20.0, 200.0)):
+        a, e = np.radians(turn), np.radians(12)
+        rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
+        _draw(d, x @ (rx @ rz).T, triangles, tri_rgb, panel * k + panel / 2, 30 + panel / 2, s)
+    return im
