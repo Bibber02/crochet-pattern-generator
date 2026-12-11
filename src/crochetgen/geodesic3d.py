@@ -461,7 +461,8 @@ def dent_warnings(res: GeoResult, threshold: float = 0.03) -> list[str]:
     rounds = np.searchsorted(res.levels, res.phi[bad]) + 1
     lo, hi = int(rounds.min()), int(min(rounds.max(), len(res.counts)))
     depth = float(outward[bad].max())
-    return [f"the model has a hollow around round(s) {lo}-{hi} that stuffing will push out (by up to "
+    where = f"round {lo}" if lo == hi else f"rounds {lo}-{hi}"
+    return [f"the model has a hollow around {where} that stuffing will push out (by up to "
             f"{depth:.1f} cm in the simulation). Stuff that part lightly, or sew through the piece there "
             "and pull the thread to pull it in."]
 
