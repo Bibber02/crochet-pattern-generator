@@ -1,0 +1,13 @@
+Pattern: Ball
+Terms: US
+
+R1: sc 6 in magic ring (6)
+R2: inc x6 (12)
+R3: (sc, inc) x6 (18)
+R4: (sc 2, inc) x6 (24)
+R5: (sc, inc, sc 2) x6 (30)
+R6-8: sc 30 (30)
+R9: (sc 3, dec) x6 (24)
+R10: (dec, sc 2) x6 (18)
+R11: (sc, dec) x6 (12)
+R12: dec x6 (6)

@@ -1,0 +1,12 @@
+# A typical hand-written sphere, as found in many amigurumi patterns.
+Pattern: Sphere
+Terms: US
+
+R1: 6 sc in MR (6)
+R2: inc x6 (12)
+R3: (sc, inc) x6 (18)
+R4: sc, inc, (sc 2, inc) x5, sc (24)
+R5-7: sc 24 (24)
+R8: sc, dec, (sc 2, dec) x5, sc (18)
+R9: (sc, dec) x6 (12)
+R10: dec x6 (6)
