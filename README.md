@@ -6,8 +6,8 @@ Silicon is tested in CI from day one.
 
 The project favours correct patterns over fast ones. Every pattern is turned into
 a **stitch graph** (one node per physical stitch) and checked before it is
-written out. Later milestones add a simulator that rebuilds the shape from the
-pattern and scores it against the input.
+written out. For 3D pieces a simulator rebuilds the stuffed shape from the pattern and
+scores it against the input.
 
 Plan and research: see the project plan document.
 
@@ -68,6 +68,36 @@ crochetgen chart examples/scene.png --technique tapestry-round --stitches 80 --c
 crochetgen chart examples/scene.png --technique filet --stitches 40 --out out_filet/
 ```
 
+## Status: milestone 4 (amigurumi from shapes and 3D models)
+
+Pieces worked in the round from a magic ring (balls, eggs, cones, vases, bodies
+and heads of toys): anything that is round in cross-section.
+
+- Input: a built-in shape (`sphere`, `ellipsoid`, `egg`, `cone`, `cylinder`), an
+  outline file (`radius_cm, height_cm` per line), or a mesh (STL, OBJ, PLY, GLB...)
+  whose round axis is found automatically (or set with `--axis`)
+- Rounds are spaced evenly along the outline, and each round's stitch count matches
+  that height's circumference
+- Counts are multiples of 6 (the familiar `(sc 3, inc) x6` rounds) unless that costs
+  visible accuracy, in which case exact counts are used (`--counts auto|even|exact`)
+- A simulator rebuilds the stuffed piece from the pattern: a spring per stitch, with
+  stuffing modelled as pressure. The pattern is then corrected and re-simulated until the
+  simulated shape stops getting closer to the target (`--iterations`, default 10)
+- Outputs `pattern.txt`, `pattern.pdf`, `report.txt` (size, fit, stuffing stretch),
+  `profile.png` (target outline vs simulated), `preview.png` and `simulated.obj`
+- Sharp edges (like a flat base) get a back-loop-only suggestion
+
+```
+crochetgen ami --shape egg --width-cm 6 --height-cm 8 --out egg/
+crochetgen ami --shape sphere --width-cm 8 --counts even --out ball/
+crochetgen ami --mesh vase.stl --height-cm 12 --gauge 18x20 --out vase/
+crochetgen ami --profile outline.csv --start top --out piece/
+```
+
+Limits: very sharp corners and long straight sides come out rounder than the target
+once stuffed, as they do in real amigurumi. The default gauge (18x20) and stuffing
+settings are starting points to calibrate from measured test pieces.
+
 ## Install and run
 
 ```
@@ -118,4 +148,9 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `render.py` | Chart PNG and SVG |
 | `make2d.py` | Picture to all output files in one call, yarn amounts, report |
 | `pdf.py` | Printable PDF |
+| `profile3d.py` | Outlines of round shapes: built-ins, outline files, meshes |
+| `amigurumi.py` | Outline to rounds, then simulate, compare and refine |
+| `simulate.py` | Stuffed-piece simulator (springs plus stuffing pressure) |
+| `render3d.py` | Outline comparison and 3D preview images |
+| `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |

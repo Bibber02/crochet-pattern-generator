@@ -4,6 +4,8 @@
     crochetgen format pattern.txt --terms UK
     crochetgen rounds 6,12,18,24,24,18,12,6 --name Ball
     crochetgen chart photo.jpg --technique c2c --width-cm 100 --colors 6 --out out/
+    crochetgen ami --shape egg --width-cm 6 --height-cm 8 --out egg/
+    crochetgen ami --mesh vase.stl --height-cm 12 --out vase/
 """
 
 from __future__ import annotations
@@ -63,9 +65,28 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--name")
     g.add_argument("--out", type=Path, default=Path("out"))
 
+    m = sub.add_parser("ami", help="amigurumi pattern for a shape that is round in cross-section")
+    src = m.add_mutually_exclusive_group(required=True)
+    src.add_argument("--shape", choices=["sphere", "ellipsoid", "egg", "cone", "cylinder"])
+    src.add_argument("--profile", type=Path, help="file of 'radius_cm, height_cm' points, bottom centre first")
+    src.add_argument("--mesh", type=Path, help="STL / OBJ / PLY of a round shape")
+    m.add_argument("--width-cm", type=float, help="widest diameter (sphere: the diameter)")
+    m.add_argument("--height-cm", type=float)
+    m.add_argument("--gauge", help="stitches x rounds per 10 cm from your swatch, e.g. 18x20")
+    m.add_argument("--axis", choices=["auto", "x", "y", "z"], default="auto", help="mesh: axis it is round around")
+    m.add_argument("--start", choices=["bottom", "top"], default="bottom", help="which end the magic ring goes")
+    m.add_argument("--counts", choices=["auto", "even", "exact"], default="auto",
+                   help="even = multiples of 6 (easy to follow), exact = closest fit, auto = even unless it costs accuracy")
+    m.add_argument("--iterations", type=int, default=10, help="simulate-and-refine passes (more = slower, better)")
+    m.add_argument("--terms", choices=["US", "UK"], default="US")
+    m.add_argument("--name")
+    m.add_argument("--out", type=Path, default=Path("out"))
+
     a = ap.parse_args(argv)
     if a.cmd == "chart":
         return _chart(a)
+    if a.cmd == "ami":
+        return _ami(a)
     try:
         if a.cmd == "rounds":
             counts = [int(x) for x in a.counts.split(",") if x.strip()]
@@ -116,6 +137,24 @@ def _chart(a) -> int:
     print(res.report)
     print(f"Wrote pattern.txt, chart.png, chart.svg, report.txt{'' if a.no_pdf else ', pattern.pdf'} to {a.out}")
     return 1 if res.problems else 0
+
+
+def _ami(a) -> int:
+    from .chart2d import Gauge
+    from .make3d import make_3d
+
+    try:
+        res = make_3d(shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
+                      gauge=Gauge.parse(a.gauge) if a.gauge else None, terms=Terms(a.terms), name=a.name,
+                      axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
+                      iterations=a.iterations, out_dir=a.out)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(res.pattern_text)
+    print(res.report)
+    print(f"Wrote pattern.txt, pattern.pdf, report.txt, profile.png, preview.png, simulated.obj to {a.out}")
+    return 0
 
 
 if __name__ == "__main__":
