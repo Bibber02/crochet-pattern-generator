@@ -15,10 +15,16 @@ def test_ball_is_valid_and_staggered():
 
 
 def test_unstaggered_ball_warns_about_corners():
-    p = pattern_from_counts(BALL, stagger=False)
+    p = pattern_from_counts([6, 12, 18, 24, 30, 36, 42, 42], stagger=False)
     issues = check(p)
     assert not errors(issues)
     assert any(i.severity is Severity.WARNING and "corners" in i.message for i in issues)
+
+
+def test_forced_shaping_when_closing_is_not_flagged():
+    # the last rounds of a ball cannot avoid stacking; that is normal, not a defect
+    p = parse("R1: sc 6 in mr (6)\nR2: inc x6 (12)\nR3: (sc, inc) x6 (18)\nR4: (sc, dec) x6 (12)\nR5: dec x6 (6)\n")
+    assert check(p) == []
 
 
 def test_standard_sphere_text_parses_and_checks():

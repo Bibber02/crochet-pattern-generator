@@ -85,13 +85,19 @@ def _shaping_positions(row, below: int) -> list[float] | None:
     """Where around the round (0..1) each inc/dec sits, or None if the round has none."""
     if below <= 0:
         return None
-    pos, out = 0, []
+    pos, out, shaped_uses = 0, [], 0
     for key, _ in row.stitches():
         sp = spec(key)
         if sp.consumes != sp.produces:
             out.append((pos + sp.consumes / 2) / below)
+            shaped_uses += sp.consumes
         pos += sp.consumes
-    return out or None
+    # With fewer than 2 plain stitches per gap the positions are forced
+    # (e.g. "inc x6", "(sc, dec) x6" when closing a ball), so stacking there is
+    # unavoidable and normal; only judge rounds where the designer had a choice.
+    if not out or below - shaped_uses < 2 * len(out):
+        return None
+    return out
 
 
 def _stacking_warnings(history: list[list[float] | None], k: int) -> list[Issue]:
