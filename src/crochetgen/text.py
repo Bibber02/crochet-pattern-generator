@@ -54,6 +54,10 @@ def write(pattern: Pattern) -> str:
             lines.append(f"Foundation: ch {row.chain} (plus {turn} ch to turn)")
             i += 1
             continue
+        if row.kind is RowKind.CHAIN_RING:
+            lines.append(f"Foundation: ch {row.chain}, join with sl st into a ring (do not twist)")
+            i += 1
+            continue
         j = i
         while j + 1 < len(rows) and rows[j + 1] == row and row.kind is not RowKind.MAGIC_RING:
             if row.kind is RowKind.ROW and j + 2 < len(rows) and _turning_chain(rows[j + 2]) != _turning_chain(row):
@@ -68,15 +72,15 @@ def write(pattern: Pattern) -> str:
         n = _row_number(pattern, i)
         span = f"{n}" if j == i else f"{n}-{_row_number(pattern, j)}"
         count = f" ({row.stated_count})" if row.stated_count is not None else ""
-        lines.append(f"{label}{span}: {body}{count}")
+        note = f"  # {row.note}" if row.note else ""
+        lines.append(f"{label}{span}: {body}{count}{note}")
         i = j + 1
     return "\n".join(lines) + "\n"
 
 
 def _row_number(pattern: Pattern, index: int) -> int:
     # The foundation chain is not counted as a row.
-    has_chain = bool(pattern.rows) and pattern.rows[0].kind is RowKind.CHAIN
-    return index if has_chain else index + 1
+    return index if pattern.starts_with_chain else index + 1
 
 
 def _turning_chain(row: Row) -> int:
@@ -103,7 +107,7 @@ def _item(item: Item, t: Terms) -> str:
 # ---------------------------------------------------------------- parsing
 
 _ROW_RE = re.compile(r"^(?:R|Row\s*|Round\s*|Rnd\s*)(\d+)(?:\s*-\s*(\d+))?\s*:\s*(.*?)\s*(?:\((\d+)\))?\s*$", re.I)
-_FOUND_RE = re.compile(r"^Foundation\s*:\s*ch\s*(\d+)", re.I)
+_FOUND_RE = re.compile(r"^Foundation\s*:\s*ch\s*(\d+)(.*)$", re.I)
 _TURN_RE = re.compile(r",?\s*(?:ch\s*\d+\s*,\s*)?turn\s*$", re.I)
 _RING_RE = re.compile(r"\s+in\s+(?:the\s+)?(?:magic\s+ring|mr)\s*$", re.I)
 _REPEAT_RE = re.compile(r"^\((.*)\)\s*x\s*(\d+)$", re.S)
@@ -131,8 +135,9 @@ def parse(text: str) -> Pattern:
                     k, _, v = part.partition("=")
                     colors[k.strip()] = v.strip()
             elif m := _FOUND_RE.match(line):
-                rows.append(Row(RowKind.CHAIN, (), None, chain=int(m.group(1))))
-                in_round = False
+                ring = "ring" in m.group(2).lower()
+                rows.append(Row(RowKind.CHAIN_RING if ring else RowKind.CHAIN, (), None, chain=int(m.group(1))))
+                in_round = ring
             elif m := _ROW_RE.match(line):
                 first, last = int(m.group(1)), int(m.group(2) or m.group(1))
                 body, count = m.group(3), m.group(4)
@@ -149,7 +154,8 @@ def parse(text: str) -> Pattern:
                     body = _TURN_RE.sub("", body)
                 if in_round is None:
                     in_round = kind is not RowKind.ROW
-                expected = len(rows) + (1 if in_round else 0)
+                chained = bool(rows) and rows[0].kind in (RowKind.CHAIN, RowKind.CHAIN_RING)
+                expected = len(rows) + (0 if chained else 1)
                 if first != expected:
                     raise ParseError(f"expected row {expected}, found {first}")
                 row = Row(kind, _parse_items(body, terms), stated)

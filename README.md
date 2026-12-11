@@ -43,6 +43,31 @@ crochetgen chart examples/scene.png --technique c2c --stitches 40 --yarns exampl
 Measure your own gauge on a swatch (stitches x rows in 10 cm) and pass it with `--gauge`;
 the defaults (16x18 for sc, 5x5 tiles for C2C) are only starting points.
 
+## Status: milestone 3 (all 2D techniques)
+
+| Technique | `--technique` | One chart square is |
+| --- | --- | --- |
+| Graphgan (sc rows) | `graphgan` | one single crochet |
+| Corner to corner | `c2c` | one tile (3 dc around a ch-3 space), worked diagonally |
+| Tapestry, flat | `tapestry` | one sc, unused colours carried inside |
+| Tapestry, in the round | `tapestry-round` | one sc in a tube worked in rounds |
+| Filet | `filet` | one block (filled) or space (open) |
+
+- Tapestry: at most 3 colours per row by default (`--max-colors-per-row`), the yarns to
+  carry noted on every row, and `--lean` to cancel the sideways drift of rounds
+- `--max-changes-per-row` caps colour changes in any row, recolouring the runs whose
+  change is least visible
+- Yarn in metres per colour from a swatch: `--swatch 400:1500` (400 stitches used 15 m),
+  plus 10% spare (`--spare`); tapestry includes carried strands
+- `pattern.pdf`: summary and overview, the chart split over A4 pages at a readable size
+  (numbers match across pages), and the written instructions
+- C2C charts number every diagonal row at both ends
+
+```
+crochetgen chart examples/scene.png --technique tapestry-round --stitches 80 --colors 4 --swatch 400:1500 --out out_tube/
+crochetgen chart examples/scene.png --technique filet --stitches 40 --out out_filet/
+```
+
 ## Install and run
 
 ```
@@ -91,5 +116,6 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `chart2d.py` | Picture to colour chart: sizing, colour choice, cleanup, accuracy |
 | `patterns2d.py` | Graphgan and C2C instructions from a chart |
 | `render.py` | Chart PNG and SVG |
-| `make2d.py` | Picture to all output files in one call |
+| `make2d.py` | Picture to all output files in one call, yarn amounts, report |
+| `pdf.py` | Printable PDF |
 | `cli.py` | `crochetgen` command |

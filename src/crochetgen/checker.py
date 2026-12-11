@@ -35,14 +35,14 @@ def check(pattern: Pattern, stacking_rounds: int = 3) -> list[Issue]:
         return [Issue(Severity.ERROR, 1, "pattern has no rows")]
 
     first = pattern.rows[0]
-    if first.kind not in (RowKind.MAGIC_RING, RowKind.CHAIN):
+    if first.kind not in (RowKind.MAGIC_RING, RowKind.CHAIN, RowKind.CHAIN_RING):
         issues.append(Issue(Severity.ERROR, 1, "must start with a magic ring or a foundation chain"))
 
     available = 0
     shaping_history: list[list[float] | None] = []
     for i, row in enumerate(pattern.rows):
         n = i + 1
-        if i > 0 and row.kind in (RowKind.MAGIC_RING, RowKind.CHAIN):
+        if i > 0 and row.kind in (RowKind.MAGIC_RING, RowKind.CHAIN, RowKind.CHAIN_RING):
             issues.append(Issue(Severity.ERROR, n, f"{row.kind.value} can only be the first row"))
         if i > 0 and pattern.in_the_round and row.kind is RowKind.ROW:
             issues.append(Issue(Severity.ERROR, n, "flat row in a pattern worked in the round"))

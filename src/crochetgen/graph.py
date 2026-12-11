@@ -51,7 +51,7 @@ def build_graph(pattern: Pattern) -> StitchGraph:
     flat = pattern.flat()
     for r, (row, stitches) in enumerate(zip(pattern.rows, flat)):
         ids: list[int] = []
-        if row.kind is RowKind.CHAIN:
+        if row.kind in (RowKind.CHAIN, RowKind.CHAIN_RING):
             if r != 0:
                 raise PatternError(f"row {r + 1}: a foundation chain must be the first row")
             for _, color in stitches:

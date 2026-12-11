@@ -35,9 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--terms", choices=["US", "UK"], default="US")
     r.add_argument("--no-stagger", action="store_true", help="keep increases in the same place every round")
 
-    g = sub.add_parser("chart", help="turn a picture into a graphgan or C2C pattern")
+    g = sub.add_parser("chart", help="turn a picture into a graphgan, C2C, tapestry or filet pattern")
     g.add_argument("image", type=Path)
-    g.add_argument("--technique", choices=["graphgan", "c2c"], default="graphgan")
+    g.add_argument("--technique", choices=["graphgan", "c2c", "tapestry", "tapestry-round", "filet"],
+                   default="graphgan")
     size = g.add_mutually_exclusive_group(required=True)
     size.add_argument("--width-cm", type=float)
     size.add_argument("--height-cm", type=float)
@@ -48,10 +49,17 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--yarns", type=Path, help="text file, one yarn per line: 'Name #rrggbb'")
     g.add_argument("--min-patch", type=int, default=2, help="merge colour patches smaller than this")
     g.add_argument("--min-run", type=int, default=1, help="merge runs within a row shorter than this")
+    g.add_argument("--max-colors-per-row", type=int, help="tapestry default 3 (carried strands)")
+    g.add_argument("--max-changes-per-row", type=int, help="limit colour changes within a row")
+    g.add_argument("--lean", type=float, default=0.0,
+                   help="tapestry in the round: stitches per round the design drifts left (measured)")
+    g.add_argument("--invert", action="store_true", help="filet: light parts become filled blocks")
+    g.add_argument("--swatch", help="STITCHES:YARN_CM from a swatch, e.g. 400:1500, for metres per colour")
+    g.add_argument("--spare", type=float, default=10.0, help="extra yarn in percent (default 10)")
+    g.add_argument("--no-pdf", action="store_true")
     g.add_argument("--hand", choices=["right", "left"], default="right")
     g.add_argument("--corner", choices=["bottom-right", "bottom-left"], help="C2C start corner")
     g.add_argument("--terms", choices=["US", "UK"], default="US")
-    g.add_argument("--yarn-cm-per-stitch", type=float, help="yarn used per stitch/tile, from a swatch")
     g.add_argument("--name")
     g.add_argument("--out", type=Path, default=Path("out"))
 
@@ -85,23 +93,28 @@ def main(argv: list[str] | None = None) -> int:
 
 def _chart(a) -> int:
     from .chart2d import Gauge, Yarn
-    from .make2d import make_2d
+    from .make2d import YarnUse, make_2d
     from .patterns2d import Corner, Hand
 
     try:
+        yarn = None
+        if a.swatch:
+            n, _, cm = a.swatch.partition(":")
+            yarn = YarnUse.from_swatch(int(n), float(cm), a.spare)
         res = make_2d(
             a.image, a.technique, gauge=Gauge.parse(a.gauge) if a.gauge else None,
             cols=a.stitches, rows=a.rows, width_cm=a.width_cm, height_cm=a.height_cm,
             n_colors=a.colors, yarns=Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None,
-            min_patch=a.min_patch, min_run=a.min_run, hand=Hand(a.hand),
+            min_patch=a.min_patch, min_run=a.min_run, max_colors_per_row=a.max_colors_per_row,
+            max_changes_per_row=a.max_changes_per_row, hand=Hand(a.hand),
             corner=Corner(a.corner) if a.corner else None, terms=Terms(a.terms), name=a.name,
-            yarn_cm_per_stitch=a.yarn_cm_per_stitch, out_dir=a.out,
+            yarn=yarn, lean=a.lean, invert=a.invert, out_dir=a.out, pdf=not a.no_pdf,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(res.report)
-    print(f"Wrote pattern.txt, chart.png, chart.svg and report.txt to {a.out}")
+    print(f"Wrote pattern.txt, chart.png, chart.svg, report.txt{'' if a.no_pdf else ', pattern.pdf'} to {a.out}")
     return 1 if res.problems else 0
 
 

@@ -14,6 +14,8 @@ row stops one tile short). The row lists colours in the order they are worked.
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+import numpy as np
 from enum import Enum
 
 from .chart2d import Chart
@@ -155,4 +157,102 @@ def c2c_text(chart: Chart, corner: Corner = Corner.BOTTOM_RIGHT, terms: Terms = 
         lines.append(
             f"Row {r.number} ({r.tiles} tile{'' if r.tiles == 1 else 's'}; begin at {r.start_edge.value}: {r.start}, end: {r.end}): {_runs(r.colors)}"
         )
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ tapestry
+
+def tapestry_rows(chart: Chart, hand: Hand = Hand.RIGHT, in_round: bool = False,
+                  lean: float = 0.0) -> list[list[str]]:
+    """Colour letters per row/round in working order, row 1 first.
+
+    Flat: like a graphgan, direction alternates. In the round: every round is
+    worked with the right side facing, so every round reads the same way
+    (right to left for right-handers). ``lean`` is how many stitches per round
+    the design drifts to the left as you look at it (measure it on a striped
+    test tube; negative for drift to the right); each round's chart row is
+    shifted the other way so vertical lines come out straight.
+    """
+    if not in_round:
+        return graphgan_rows(chart, hand)
+    letters = chart.letters()[::-1]
+    out = []
+    for i, row in enumerate(letters):
+        shift = int(round(i * lean))
+        row = np.roll(row, shift)  # move the design right by `shift` to cancel a leftward drift
+        out.append(list(row[::-1] if hand is Hand.RIGHT else row))
+    return out
+
+
+def tapestry_pattern(chart: Chart, hand: Hand = Hand.RIGHT, terms: Terms = Terms.US,
+                     name: str = "Tapestry", in_round: bool = False, lean: float = 0.0) -> Pattern:
+    kind_start = RowKind.CHAIN_RING if in_round else RowKind.CHAIN
+    kind_row = RowKind.ROUND if in_round else RowKind.ROW
+    rows = [Row(kind_start, chain=chart.cols)]
+    for worked in tapestry_rows(chart, hand, in_round, lean):
+        tokens, prev = [], None
+        for j, letter in enumerate(worked):
+            tokens.append(("sc", letter if (j == 0 or letter != prev) else None))
+            prev = letter
+        used = sorted(set(worked))
+        carry = [c for c in used if c != worked[0]]
+        note = f"carry {', '.join(carry)}" if carry else ""
+        rows.append(Row(kind_row, compress(tokens), chart.cols, note=note))
+    return Pattern(rows, name=name, terms=terms, colors={p.letter: p.name for p in chart.palette})
+
+
+# ------------------------------------------------------------------ filet
+
+FILET_HEADER = """Filet crochet: each chart square is a block (filled) or a space (open), 3 stitches wide.
+Neighbouring squares share their edge {dc}, so a row of N squares has 3N + 1 stitches.
+Block (bl): {dc} in next 3 sts (over a space: 2 {dc} in the ch-2 space, {dc} in next {dc}).
+Space (sp): ch 2, skip 2 sts, {dc} in next {dc}.
+Every row after row 1 begins: ch 3 (counts as first {dc}), turn. Work the last {dc} in the top of the turning ch.
+"""
+
+
+def filet_rows(chart: Chart, hand: Hand = Hand.RIGHT) -> list[list[str]]:
+    """'X' (block) / 'O' (space) per row in working order, row 1 first."""
+    return graphgan_rows(chart, hand)
+
+
+def _filet_runs(cells: list[str]) -> str:
+    out, i = [], 0
+    while i < len(cells):
+        j = i
+        while j < len(cells) and cells[j] == cells[i]:
+            j += 1
+        out.append(f"{j - i} {'bl' if cells[i] == 'X' else 'sp'}")
+        i = j
+    return ", ".join(out)
+
+
+def check_filet(rows: list[list[str]], width: int) -> list[str]:
+    problems = []
+    for n, r in enumerate(rows, 1):
+        stitches = 1 + 3 * len(r)  # shared edge stitch + 3 per square
+        if len(r) != width or stitches != 3 * width + 1:
+            problems.append(f"row {n}: {len(r)} squares ({stitches} sts), expected {width} ({3 * width + 1} sts)")
+        if set(r) - {"X", "O"}:
+            problems.append(f"row {n}: unknown squares {sorted(set(r) - {'X', 'O'})}")
+    return problems
+
+
+def filet_text(chart: Chart, hand: Hand = Hand.RIGHT, terms: Terms = Terms.US, name: str = "Filet") -> str:
+    dc = "dc" if terms is Terms.US else "tr"
+    rows = filet_rows(chart, hand)
+    first = rows[0][0] if rows else "X"
+    lines = [
+        f"Pattern: {name}",
+        f"Technique: filet crochet, {chart.cols} x {chart.rows} squares",
+        f"Terms: {terms.value}",
+        "",
+        FILET_HEADER.format(dc=dc),
+        f"Foundation: ch {3 * chart.cols + 3}.",
+        ("Row 1: " + (f"{dc} in 4th ch from hook and next 2 ch (first block)" if first == "X"
+                      else f"ch 2 more, {dc} in 8th ch from hook (first space)")
+         + f", then work the rest of the row: {_filet_runs(rows[0])} in total ({3 * chart.cols + 1} sts)"),
+    ]
+    for n, r in enumerate(rows[1:], 2):
+        lines.append(f"Row {n}: {_filet_runs(r)} ({3 * chart.cols + 1} sts)")
     return "\n".join(lines) + "\n"

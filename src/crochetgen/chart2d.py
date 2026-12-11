@@ -328,6 +328,7 @@ def _merge_short_runs(g, palette_lab, target_lab, min_run) -> bool:
 def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, width_cm: float | None = None,
                rows: int | None = None, height_cm: float | None = None, n_colors: int | None = 6,
                yarns: list[Yarn] | None = None, min_patch: int = 2, min_run: int = 1,
+               max_colors_per_row: int | None = None, max_changes_per_row: int | None = None,
                seed: int = 0) -> Chart:
     nr, nc = grid_size(image.shape, gauge, cols=cols, width_cm=width_cm, rows=rows, height_cm=height_cm)
     target = cell_average_lab(image, nr, nc)
@@ -335,6 +336,12 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
     grid, colours = reduce_colors(target, n_colors, yarns, seed=seed, spread=spread)
     pal_lab = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
     grid = cleanup(grid, pal_lab, target, min_patch=min_patch, min_run=min_run)
+    # Row limits are hard rules (they decide whether the piece can be made comfortably),
+    # so they run last and win over the softer patch cleanup.
+    if max_colors_per_row:
+        grid = limit_row_colors(grid, pal_lab, target, max_colors_per_row)
+    if max_changes_per_row is not None:
+        grid = limit_row_changes(grid, pal_lab, target, max_changes_per_row)
     grid, colours = _drop_unused(grid, colours)
     # Letter colours by how much they are used: A is the main colour.
     order = np.argsort(-np.bincount(grid.ravel(), minlength=len(colours)), kind="stable")
@@ -346,3 +353,98 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
     palette = [PaletteColor(letters[remap[i]], colours[i][0], colours[i][1]) for i in range(len(colours))]
     palette.sort(key=lambda p: p.letter)
     return Chart(remap[grid], palette, gauge, target)
+
+
+# ------------------------------------------------------------------ row limits (tapestry, graphgan)
+
+def _cost(palette_lab, target, cells_idx, new) -> float:
+    t = target[cells_idx]
+    return float(((palette_lab[new] - t) ** 2).sum())
+
+
+def limit_row_colors(grid: np.ndarray, palette_lab: np.ndarray, target_lab: np.ndarray,
+                     max_colors: int) -> np.ndarray:
+    """At most ``max_colors`` colours in any row (tapestry carries every colour of a row
+    inside the stitches, so more than 2-3 makes stiff, bulky fabric). Drops, one at a time,
+    the colour whose stitches can be recoloured with the least visible change."""
+    g = grid.copy()
+    for r in range(g.shape[0]):
+        row, t = g[r], target_lab[r]
+        while len(set(row.tolist())) > max_colors:
+            present = sorted(set(row.tolist()))
+            best = None
+            for c in present:
+                keep = [k for k in present if k != c]
+                cells = np.flatnonzero(row == c)
+                d = ((t[cells][:, None, :] - palette_lab[keep][None]) ** 2).sum(-1)
+                cost = d.min(axis=1).sum() - ((t[cells] - palette_lab[c]) ** 2).sum()
+                if best is None or cost < best[0]:
+                    best = (cost, cells, np.array(keep)[d.argmin(axis=1)])
+            row[best[1]] = best[2]
+    return g
+
+
+def limit_row_changes(grid: np.ndarray, palette_lab: np.ndarray, target_lab: np.ndarray,
+                      max_changes: int) -> np.ndarray:
+    """At most ``max_changes`` colour changes within any row. Repeatedly recolours the run
+    whose merge into a neighbouring run costs the least visible change."""
+    g = grid.copy()
+    for r in range(g.shape[0]):
+        row, t = g[r], target_lab[r]
+        while True:
+            starts = np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
+            if len(starts) - 1 <= max_changes:
+                break
+            ends = np.r_[starts[1:], len(row)]
+            best = None
+            for i, (s, e) in enumerate(zip(starts, ends)):
+                cur = ((t[s:e] - palette_lab[row[s]]) ** 2).sum()
+                for nb in ([row[s - 1]] if i > 0 else []) + ([row[e]] if e < len(row) else []):
+                    cost = ((t[s:e] - palette_lab[nb]) ** 2).sum() - cur
+                    if best is None or cost < best[0]:
+                        best = (cost, s, e, nb)
+            _, s, e, nb = best
+            row[s:e] = nb
+    return g
+
+
+# ------------------------------------------------------------------ filet
+
+def otsu_threshold(values: np.ndarray) -> float:
+    """Threshold that best splits values into two groups (Otsu's method)."""
+    v = np.sort(np.asarray(values, dtype=np.float64).ravel())
+    n = len(v)
+    if n < 2 or v[0] == v[-1]:
+        return float(v[0]) + 1e-9
+    csum = np.cumsum(v)
+    i = np.arange(1, n)
+    w0, w1 = i / n, (n - i) / n
+    m0 = csum[:-1] / i
+    m1 = (csum[-1] - csum[:-1]) / (n - i)
+    score = np.where(v[1:] != v[:-1], w0 * w1 * (m0 - m1) ** 2, -1.0)
+    k = int(np.argmax(score)) + 1
+    return float((v[k] + v[k - 1]) / 2)
+
+
+FILET_PALETTE = [PaletteColor("X", (45, 45, 45), "block (filled)"),
+                 PaletteColor("O", (255, 255, 255), "space (open)")]
+
+
+def make_filet_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None,
+                     width_cm: float | None = None, rows: int | None = None,
+                     height_cm: float | None = None, invert: bool = False,
+                     threshold: float | None = None, min_patch: int = 2) -> Chart:
+    """Two-tone chart: dark parts of the picture become filled blocks (``invert`` swaps)."""
+    nr, nc = grid_size(image.shape, gauge, cols=cols, width_cm=width_cm, rows=rows, height_cm=height_cm)
+    target = cell_average_lab(image, nr, nc)
+    lightness = target[..., 0]
+    thr = otsu_threshold(lightness) if threshold is None else threshold
+    filled = lightness < thr
+    if invert:
+        filled = ~filled
+    grid = np.where(filled, 0, 1)
+    pal_lab = np.array([rgb8_to_oklab(np.array(p.rgb)) for p in FILET_PALETTE])
+    # cleanup against an idealised target: what the threshold asked for
+    ideal = pal_lab[grid]
+    grid = cleanup(grid, pal_lab, ideal, min_patch=min_patch)
+    return Chart(grid, list(FILET_PALETTE), gauge, ideal)

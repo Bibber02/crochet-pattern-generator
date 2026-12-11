@@ -1,8 +1,9 @@
 """Draw a chart as PNG or SVG, with cells at the real stitch proportions.
 
-Graphgan charts are drawn with each cell as wide and tall as a stitch, so the
-picture on screen matches the finished fabric. Row numbers sit on the side
-where that row starts. Bold lines every 10 stitches help counting.
+Graphgan and tapestry charts are drawn with each cell as wide and tall as a
+stitch, so the picture on screen matches the finished fabric. Row numbers sit
+on the side where that row starts. Bold lines every 10 stitches help counting.
+C2C charts number each diagonal row at both of its ends.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .chart2d import Chart
 GRID = (150, 150, 150)
 GRID_BOLD = (40, 40, 40)
 INK = (20, 20, 20)
+DIAG = (180, 40, 40)
 
 
 def _ink_on(rgb) -> tuple[int, int, int]:
@@ -24,56 +26,117 @@ def _ink_on(rgb) -> tuple[int, int, int]:
     return (0, 0, 0) if (0.299 * r + 0.587 * g + 0.114 * b) > 140 else (255, 255, 255)
 
 
-def _cell_size(chart: Chart, cell_w: int, square: bool) -> tuple[int, int]:
+def cell_size(chart: Chart, cell_w: int, square: bool) -> tuple[int, int]:
     if square:
         return cell_w, cell_w
     return cell_w, max(4, round(cell_w * chart.gauge.stitch_h_cm / chart.gauge.stitch_w_cm))
 
 
-def render_png(chart: Chart, path: str | Path, *, cell_w: int = 18, square: bool = False,
-               row_starts: list[str] | None = None, show_letters: bool = True, title: str = "") -> None:
-    """``row_starts[i]`` is 'right' or 'left': where row i+1 (counted from the bottom) starts."""
-    cw, ch = _cell_size(chart, cell_w, square)
+def chart_image(chart: Chart, *, cell_w: int = 18, square: bool = False,
+                row_starts: list[str] | None = None, show_letters: bool = True, title: str = "",
+                rows: tuple[int, int] | None = None, cols: tuple[int, int] | None = None,
+                c2c_corner: str | None = None, key: bool = True) -> Image.Image:
+    """Draw the chart, or the window ``rows`` x ``cols`` of it (picture coordinates, top row 0).
+
+    Numbers are always those of the whole chart, so pages of a big chart line up.
+    ``row_starts[i]`` is 'right' or 'left': where row i+1 (from the bottom) starts.
+    ``c2c_corner`` ('bottom-right' / 'bottom-left') switches to diagonal row numbers.
+    """
+    r0, r1 = rows or (0, chart.rows)
+    c0, c1 = cols or (0, chart.cols)
+    nr, nc = r1 - r0, c1 - c0
+    cw, ch = cell_size(chart, cell_w, square)
     font = ImageFont.load_default(size=max(9, min(cw, ch) - 6))
     small = ImageFont.load_default(size=11)
-    margin, top = 36, 28 if title else 10
-    key_h = 22 * len(chart.palette) + 16
-    W = margin * 2 + chart.cols * cw
-    H = top + chart.rows * ch + 30 + key_h
+    margin, top = 40, (30 if title else 8) + 16
+    key_h = (22 * len(chart.palette) + 16) if key else 0
+    W = margin * 2 + nc * cw
+    H = top + nr * ch + 28 + key_h
     im = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(im)
     if title:
         d.text((margin, 6), title, fill=INK, font=ImageFont.load_default(size=14))
     letters = chart.letters()
-    for r in range(chart.rows):
-        for c in range(chart.cols):
+    for r in range(r0, r1):
+        for c in range(c0, c1):
             p = chart.palette[chart.grid[r, c]]
-            x0, y0 = margin + c * cw, top + r * ch
-            d.rectangle([x0, y0, x0 + cw, y0 + ch], fill=p.rgb)
+            x, y = margin + (c - c0) * cw, top + (r - r0) * ch
+            d.rectangle([x, y, x + cw, y + ch], fill=p.rgb)
             if show_letters and min(cw, ch) >= 14:
-                d.text((x0 + cw / 2, y0 + ch / 2), letters[r, c], fill=_ink_on(p.rgb), font=font, anchor="mm")
-    for c in range(chart.cols + 1):
-        x = margin + c * cw
+                d.text((x + cw / 2, y + ch / 2), letters[r, c], fill=_ink_on(p.rgb), font=font, anchor="mm")
+    for c in range(c0, c1 + 1):
+        x = margin + (c - c0) * cw
         bold = (chart.cols - c) % 10 == 0
-        d.line([x, top, x, top + chart.rows * ch], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
-    for r in range(chart.rows + 1):
-        y = top + r * ch
+        d.line([x, top, x, top + nr * ch], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
+    for r in range(r0, r1 + 1):
+        y = top + (r - r0) * ch
         bold = (chart.rows - r) % 10 == 0
-        d.line([margin, y, margin + chart.cols * cw, y], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
-    for i in range(chart.rows):  # i = 0 is the bottom row
-        y = top + (chart.rows - 1 - i) * ch + ch / 2
-        side = row_starts[i] if row_starts else "right"
-        if row_starts or (i + 1) % 5 == 0 or i == 0:
-            x = margin + chart.cols * cw + 4 if side == "right" else margin - 4
-            d.text((x, y), str(i + 1), fill=INK, font=small, anchor="lm" if side == "right" else "rm")
-    y = top + chart.rows * ch + 24
-    counts = chart.counts()
-    for p in chart.palette:
-        d.rectangle([margin, y, margin + 16, y + 16], fill=p.rgb, outline=INK)
-        d.text((margin + 24, y + 8), f"{p.letter}  {p.name if p.name == p.hex else p.name + '  ' + p.hex}  ({counts[p.letter]})",
-               fill=INK, font=small, anchor="lm")
-        y += 22
-    im.save(path)
+        d.line([margin, y, margin + nc * cw, y], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
+
+    if c2c_corner:
+        _c2c_labels(d, chart, c2c_corner, r0, r1, c0, c1, margin, top, cw, ch, small)
+    else:
+        for r in range(r0, r1):
+            i = chart.rows - 1 - r  # 0 = bottom row
+            y = top + (r - r0) * ch + ch / 2
+            side = row_starts[i] if row_starts else "right"
+            if row_starts or (i + 1) % 5 == 0 or i == 0:
+                x = margin + nc * cw + 4 if side == "right" else margin - 4
+                d.text((x, y), str(i + 1), fill=INK, font=small, anchor="lm" if side == "right" else "rm")
+        for c in range(c0, c1):  # stitch numbers along the bottom, counted from the right
+            n = chart.cols - c
+            if n % 10 == 0 or n == 1:
+                d.text((margin + (c - c0) * cw + cw / 2, top + nr * ch + 4), str(n), fill=INK, font=small, anchor="mt")
+    if key:
+        y = top + nr * ch + 24
+        counts = chart.counts()
+        for p in chart.palette:
+            d.rectangle([margin, y, margin + 16, y + 16], fill=p.rgb, outline=INK)
+            label = p.name if p.name == p.hex else f"{p.name}  {p.hex}"
+            d.text((margin + 24, y + 8), f"{p.letter}  {label}  ({counts[p.letter]})", fill=INK, font=small, anchor="lm")
+            y += 22
+    return im
+
+
+def _c2c_labels(d, chart, corner, r0, r1, c0, c1, margin, top, cw, ch, font):
+    """Number each diagonal row where it meets the chart's edges (only edges in this window)."""
+    H, W = chart.rows, chart.cols
+    every = 1 if min(cw, ch) >= 14 else 5
+
+    def x_of(c):  # distance from the start corner along the bottom edge
+        return W - 1 - c if corner == "bottom-right" else c
+
+    def show(n):
+        return every == 1 or n % every == 0 or n == 1
+
+    nr, nc = r1 - r0, c1 - c0
+    start_right = corner == "bottom-right"
+    if r1 == H:  # bottom edge: row number x + 1
+        for c in range(c0, c1):
+            n = x_of(c) + 1
+            if show(n):
+                d.text((margin + (c - c0) * cw + cw / 2, top + nr * ch + 3), str(n), fill=DIAG, font=font, anchor="mt")
+    if r0 == 0:  # top edge: row number x + H
+        for c in range(c0, c1):
+            n = x_of(c) + H
+            if show(n):
+                d.text((margin + (c - c0) * cw + cw / 2, top - 3), str(n), fill=DIAG, font=font, anchor="mb")
+    start_col = W - 1 if start_right else 0
+    far_col = 0 if start_right else W - 1
+    right_x, left_x = margin + nc * cw + 4, margin - 4
+    for r in range(r0, r1):
+        y = H - 1 - r
+        yy = top + (r - r0) * ch + ch / 2
+        if c0 <= start_col < c1 and show(y + 1):
+            d.text((right_x if start_right else left_x, yy), str(y + 1), fill=DIAG, font=font,
+                   anchor="lm" if start_right else "rm")
+        if c0 <= far_col < c1 and show(W + y):
+            d.text((left_x if start_right else right_x, yy), str(W + y), fill=DIAG, font=font,
+                   anchor="rm" if start_right else "lm")
+
+
+def render_png(chart: Chart, path: str | Path, **kw) -> None:
+    chart_image(chart, **kw).save(path)
 
 
 def render_svg(chart: Chart, path: str | Path, *, cell_w: float = 10.0, square: bool = False) -> None:
