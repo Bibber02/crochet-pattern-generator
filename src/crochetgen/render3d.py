@@ -72,3 +72,70 @@ def preview_image(positions: np.ndarray, triangles: np.ndarray, *, size: int = 6
         c = tuple(int(ch * shade[i]) for ch in color)
         d.polygon(p, fill=c, outline=c)
     return im
+
+
+def _deviation_color(d: np.ndarray, top: float) -> np.ndarray:
+    """0 cm = blue, ``top`` cm or more = red, through yellow."""
+    t = np.clip(d / max(top, 1e-9), 0, 1)[:, None]
+    blue, yellow, red = np.array([40, 110, 210]), np.array([240, 200, 60]), np.array([215, 50, 40])
+    return np.where(t < 0.5, blue + (yellow - blue) * (t / 0.5), yellow + (red - yellow) * ((t - 0.5) / 0.5))
+
+
+def _draw(d: ImageDraw.ImageDraw, v: np.ndarray, tris: np.ndarray, colors: np.ndarray, cx: float, cy: float,
+          s: float) -> None:
+    tri = v[tris]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    light = np.array([-0.4, -0.7, 0.6])
+    light /= np.linalg.norm(light)
+    shade = 0.4 + 0.6 * np.clip(np.abs(n @ light), 0, 1)
+    for i in np.argsort(tri[:, :, 1].mean(axis=1))[::-1]:
+        p = [(cx + q[0] * s, cy - q[2] * s) for q in tri[i]]
+        c = tuple(int(ch) for ch in colors[i] * shade[i])
+        d.polygon(p, fill=c, outline=c)
+
+
+def compare_image(target_V: np.ndarray, target_F: np.ndarray, sim_V: np.ndarray, sim_F: np.ndarray,
+                  sim_dist: np.ndarray, *, axes: np.ndarray, panel: int = 330, title: str = "") -> Image.Image:
+    """The model (grey) next to the simulated stuffed piece coloured by how far each part is
+    from the model, from the front and from the side. ``axes``: the model's principal axes
+    (the first is drawn vertical)."""
+    centre = target_V.mean(axis=0)
+    base = np.array([axes[1], axes[2], axes[0]])  # x right, y depth, z up
+    views = []
+    for turn in (0.0, 90.0):
+        a = np.radians(turn + 20)
+        e = np.radians(12)
+        rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
+        views.append(rx @ rz @ base)
+    pts = [(target_V - centre), (sim_V - centre)]
+    ext = max(np.ptp(p @ R.T, axis=0)[[0, 2]].max() for p in pts for R in views)
+    s = panel * 0.85 / max(ext, 1e-9)
+    # colour scale: up to 5% of the model's length, or further if the simulation strays further
+    top = max(float(np.percentile(sim_dist, 99)), 0.05 * float(np.ptp(target_V @ axes[0])))
+    head = 50
+    im = Image.new("RGB", (4 * panel, head + panel + 50), "white")
+    d = ImageDraw.Draw(im)
+    f = ImageFont.load_default(size=14)
+    grey = np.tile(np.array([175.0, 175.0, 175.0]), (len(target_F), 1))
+    fcol = _deviation_color(sim_dist[sim_F].mean(axis=1), top)
+    k = 0
+    for R in views:
+        for V, F, col in ((pts[0], target_F, grey), (pts[1], sim_F, fcol)):
+            _draw(d, V @ R.T, F, col, panel * (k + 0.5), head + panel / 2, s)
+            k += 1
+    for i, label in enumerate(["model, front", "simulated, front", "model, side", "simulated, side"]):
+        d.text((panel * (i + 0.5), head - 8), label, fill=INK, font=f, anchor="mm")
+    if title:
+        d.text((10, 8), title, fill=INK, font=f)
+    # colour key and scale bar
+    y = head + panel + 8
+    for i in range(200):
+        c = tuple(int(x) for x in _deviation_color(np.array([i / 199 * top]), top)[0])
+        d.line([(20 + i, y), (20 + i, y + 12)], fill=c)
+    d.text((20, y + 16), "0 cm", fill=INK, font=f)
+    d.text((220, y + 16), f"{top:.1f} cm from the model", fill=INK, font=f, anchor="ra")
+    d.line([(4 * panel - 40 - s, y + 6), (4 * panel - 40, y + 6)], fill=INK, width=3)
+    d.text((4 * panel - 48 - s, y + 6), "1 cm", fill=INK, font=f, anchor="rm")
+    return im

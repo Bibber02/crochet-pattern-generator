@@ -1,0 +1,398 @@
+"""Surface geometry for full 3D models: cleanup, geodesic distance, distance lines.
+
+``geodesic`` uses the heat method (Crane, Weischedel and Wardetzky, 2013): let heat
+spread from the start point for a short time, keep only the direction it flows,
+and recover the distance whose gradient has that direction. It works on any
+closed triangle mesh and needs two sparse linear solves.
+
+``level_loops`` cuts the surface where the distance equals a value: each round of
+an amigurumi piece runs along one such line.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import scipy.sparse as sp
+from scipy.sparse.linalg import factorized
+from scipy.spatial import cKDTree
+
+
+@dataclass
+class Surface:
+    V: np.ndarray  # (n, 3) vertices, cm
+    F: np.ndarray  # (m, 3) faces, outward-facing
+    warnings: list[str] = field(default_factory=list)
+    _cache: dict = field(default_factory=dict, repr=False)
+
+    # ------------------------------------------------------------ basic measures
+    @property
+    def face_normals(self) -> np.ndarray:
+        a, b, c = (self.V[self.F[:, i]] for i in range(3))
+        n = np.cross(b - a, c - a)
+        return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300)
+
+    @property
+    def face_areas(self) -> np.ndarray:
+        a, b, c = (self.V[self.F[:, i]] for i in range(3))
+        return 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+
+    @property
+    def area(self) -> float:
+        return float(self.face_areas.sum())
+
+    @property
+    def volume(self) -> float:
+        a, b, c = (self.V[self.F[:, i]] for i in range(3))
+        return float(np.einsum("ij,ij->", a, np.cross(b, c)) / 6.0)
+
+    def mean_edge(self) -> float:
+        e = self.V[self.F] - self.V[np.roll(self.F, 1, axis=1)]
+        return float(np.linalg.norm(e, axis=2).mean())
+
+    def vertex_normals(self) -> np.ndarray:
+        n = np.zeros_like(self.V)
+        fn = self.face_normals * self.face_areas[:, None]
+        for i in range(3):
+            np.add.at(n, self.F[:, i], fn)
+        return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-300)
+
+    def principal_axes(self) -> tuple[np.ndarray, np.ndarray]:
+        """(centre, axes) with axes[0] the longest direction."""
+        c = self.V.mean(axis=0)
+        w, vec = np.linalg.eigh(np.cov((self.V - c).T))
+        axes = vec[:, ::-1].T
+        return c, axes
+
+    def extents(self, axes: np.ndarray | None = None) -> np.ndarray:
+        if axes is None:
+            axes = self.principal_axes()[1]
+        p = self.V @ axes.T
+        return p.max(axis=0) - p.min(axis=0)
+
+    def sample(self, n: int = 20000, seed: int = 0) -> np.ndarray:
+        """Points spread evenly over the surface (area-weighted, deterministic)."""
+        rng = np.random.default_rng(seed)
+        a = self.face_areas
+        f = rng.choice(len(self.F), size=n, p=a / a.sum())
+        u, v = rng.random(n), rng.random(n)
+        flip = u + v > 1
+        u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+        A, B, C = (self.V[self.F[f, i]] for i in range(3))
+        return A + u[:, None] * (B - A) + v[:, None] * (C - A)
+
+    # ------------------------------------------------------------ operators
+    def _operators(self):
+        if "ops" in self._cache:
+            return self._cache["ops"]
+        V, F = self.V, self.F
+        n = len(V)
+        rows, cols, vals = [], [], []
+        for i in range(3):
+            j, k = (i + 1) % 3, (i + 2) % 3
+            u = V[F[:, j]] - V[F[:, i]]
+            v = V[F[:, k]] - V[F[:, i]]
+            cot = np.einsum("ij,ij->i", u, v) / np.maximum(np.linalg.norm(np.cross(u, v), axis=1), 1e-300)
+            # the angle at vertex i weights the opposite edge (j, k)
+            rows += [F[:, j], F[:, k]]
+            cols += [F[:, k], F[:, j]]
+            vals += [0.5 * cot, 0.5 * cot]
+        W = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n)).tocsr()
+        K = sp.diags(np.asarray(W.sum(axis=1)).ravel()) - W  # positive semi-definite stiffness
+        mass = np.zeros(n)
+        for i in range(3):
+            np.add.at(mass, F[:, i], self.face_areas / 3.0)
+        self._cache["ops"] = (K.tocsc(), mass)
+        return self._cache["ops"]
+
+    def _gradients(self, u: np.ndarray) -> np.ndarray:
+        """Per-face gradient of a per-vertex function (piecewise linear)."""
+        V, F = self.V, self.F
+        n = self.face_normals
+        A2 = 2 * self.face_areas[:, None]
+        g = np.zeros((len(F), 3))
+        for i in range(3):
+            j, k = (i + 1) % 3, (i + 2) % 3
+            e = V[F[:, k]] - V[F[:, j]]  # edge opposite vertex i
+            g += u[F[:, i]][:, None] * np.cross(n, e)
+        return g / np.maximum(A2, 1e-300)
+
+    def geodesic(self, sources, t_factor: float = 1.0) -> np.ndarray:
+        """Geodesic distance (cm) from one or more vertices, by the heat method."""
+        K, mass = self._operators()
+        n = len(self.V)
+        src = np.atleast_1d(sources)
+        t = t_factor * self.mean_edge() ** 2
+        key = ("heat", t)
+        if key not in self._cache:
+            self._cache[key] = factorized((sp.diags(mass) + t * K).tocsc())
+        if "poisson" not in self._cache:
+            reg = 1e-8 * mass.mean()
+            self._cache["poisson"] = factorized((K + sp.diags(np.full(n, reg))).tocsc())
+        delta = np.zeros(n)
+        delta[src] = 1.0
+        u = self._cache[key](delta)
+        g = self._gradients(u)
+        X = -g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-300)
+        # integrated divergence of X at each vertex
+        V, F = self.V, self.F
+        div = np.zeros(n)
+        for i in range(3):
+            j, k = (i + 1) % 3, (i + 2) % 3
+            e1 = V[F[:, j]] - V[F[:, i]]
+            e2 = V[F[:, k]] - V[F[:, i]]
+            cross = np.maximum(np.linalg.norm(np.cross(e1, e2), axis=1), 1e-300)
+            # cotangents of the angles at j and k
+            a_j = V[F[:, i]] - V[F[:, j]]
+            b_j = V[F[:, k]] - V[F[:, j]]
+            cot_j = np.einsum("ij,ij->i", a_j, b_j) / cross
+            a_k = V[F[:, i]] - V[F[:, k]]
+            b_k = V[F[:, j]] - V[F[:, k]]
+            cot_k = np.einsum("ij,ij->i", a_k, b_k) / cross
+            val = 0.5 * (cot_k * np.einsum("ij,ij->i", e1, X) + cot_j * np.einsum("ij,ij->i", e2, X))
+            np.add.at(div, F[:, i], val)
+        phi = self._cache["poisson"](div)
+        phi = phi - phi[src].mean()
+        # the heat method's sign convention: distance grows away from the source
+        if np.median(phi) < 0:
+            phi = -phi
+        return phi - phi.min()
+
+    # ------------------------------------------------------------ distance lines
+    def level_loops(self, phi: np.ndarray, level: float) -> list[np.ndarray]:
+        """Closed curves where ``phi == level``, each as an (k, 3) array of points, all
+        running the same way round: clockwise seen from where ``phi`` is larger, which is
+        the way a right-handed crocheter works with the right side outside."""
+        V, F = self.V, self.F
+        val = phi - level
+        val = np.where(np.abs(val) < 1e-12, 1e-12, val)
+        s = val[F] > 0
+        cut = s.any(axis=1) & ~s.all(axis=1)
+        fi = np.nonzero(cut)[0]
+        if len(fi) == 0:
+            return []
+        point_of: dict[tuple[int, int], np.ndarray] = {}
+        nxt: dict[tuple[int, int], tuple[int, int]] = {}
+        g = self._gradients(phi)[fi]
+        fn = self.face_normals[fi]
+        for row, f in enumerate(fi):
+            keys, pts = [], []
+            for a, b in ((0, 1), (1, 2), (2, 0)):
+                va, vb = val[F[f, a]], val[F[f, b]]
+                if (va > 0) != (vb > 0):
+                    i, j = F[f, a], F[f, b]
+                    key = (min(i, j), max(i, j))
+                    t = va / (va - vb)
+                    p = V[i] + t * (V[j] - V[i])
+                    point_of[key] = p
+                    keys.append(key)
+                    pts.append(p)
+            if len(keys) != 2:
+                continue
+            # orient the segment along normal x gradient
+            d = pts[1] - pts[0]
+            if np.dot(d, np.cross(fn[row], g[row])) >= 0:
+                nxt[keys[0]] = keys[1]
+            else:
+                nxt[keys[1]] = keys[0]
+        loops = []
+        seen = set()
+        for start in list(nxt):
+            if start in seen:
+                continue
+            chain = [start]
+            seen.add(start)
+            cur = nxt.get(start)
+            while cur is not None and cur != start and cur not in seen:
+                chain.append(cur)
+                seen.add(cur)
+                cur = nxt.get(cur)
+            if cur == start and len(chain) >= 3:
+                loops.append(np.array([point_of[k] for k in chain]))
+        return loops
+
+
+def loop_length(p: np.ndarray) -> float:
+    return float(np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1).sum())
+
+
+def resample_loop(p: np.ndarray, n: int, start: np.ndarray | None = None) -> np.ndarray:
+    """``n`` points evenly spaced along a closed loop, the first at (or nearest to) ``start``."""
+    q = np.vstack([p, p[:1]])
+    seg = np.linalg.norm(np.diff(q, axis=0), axis=1)
+    s = np.r_[0.0, np.cumsum(seg)]
+    L = s[-1]
+    s0 = 0.0
+    if start is not None:
+        s0 = project_on_loop(p, start[None])[0]
+    t = (s0 + L * np.arange(n) / n) % L
+    return np.column_stack([np.interp(t, s, q[:, k]) for k in range(3)])
+
+
+def project_on_loop(p: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Arc-length position along loop ``p`` (from its first point) of the nearest point to each x."""
+    q = np.vstack([p, p[:1]])
+    a, b = q[:-1], q[1:]
+    ab = b - a
+    seg = np.linalg.norm(ab, axis=1)
+    s = np.r_[0.0, np.cumsum(seg)]
+    out = np.empty(len(x))
+    for i, xi in enumerate(x):
+        t = np.clip(np.einsum("ij,ij->i", xi - a, ab) / np.maximum(seg ** 2, 1e-300), 0, 1)
+        d = np.linalg.norm(a + t[:, None] * ab - xi, axis=1)
+        k = int(np.argmin(d))
+        out[i] = s[k] + t[k] * seg[k]
+    return out
+
+
+# ------------------------------------------------------------------ loading
+
+def load_surface(path: str | Path, *, height_cm: float | None = None, width_cm: float | None = None,
+                 detail_cm: float = 0.25) -> tuple[Surface, tuple[np.ndarray, float]]:
+    """Load, clean and scale a mesh. Returns the surface (cm) and the (centre, scale) that
+    map the file's coordinates to it: ``(p - centre) * scale``. Refuses with a reason when the mesh cannot be made one closed surface.
+
+    ``height_cm`` is the model's longest dimension, ``width_cm`` the largest across it.
+    ``detail_cm``: triangles are split until no edge is longer than this.
+    """
+    import trimesh
+
+    mesh = trimesh.load(path, force="mesh", process=True)
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise ValueError("could not read a triangle mesh from the file")
+    warnings: list[str] = []
+    mesh.merge_vertices()
+    mesh.update_faces(mesh.nondegenerate_faces())
+    mesh.update_faces(mesh.unique_faces())
+    mesh.remove_unreferenced_vertices()
+    parts = mesh.split(only_watertight=False)
+    if len(parts) > 1:
+        areas = np.array([p.area for p in parts])
+        mesh = parts[int(np.argmax(areas))]
+        if np.sort(areas)[-2] > 0.02 * areas.max():
+            warnings.append(f"the file has {len(parts)} separate parts: only the largest was used")
+    if not mesh.is_watertight:
+        V0, F0, n_holes = close_holes(np.asarray(mesh.vertices, float), np.asarray(mesh.faces))
+        if n_holes:
+            mesh = trimesh.Trimesh(V0, F0, process=True)
+            if mesh.is_watertight:
+                warnings.append(f"{n_holes} hole(s) in the mesh were closed")
+    if not mesh.is_watertight:
+        raise ValueError("the mesh has holes that could not be closed: amigurumi needs one closed surface. "
+                         "Repair it in a 3D tool (for example with a 'make solid' or 'close holes' command).")
+    trimesh.repair.fix_normals(mesh)
+    if mesh.volume < 0:
+        mesh.invert()
+    V = np.asarray(mesh.vertices, dtype=float)
+    F = np.asarray(mesh.faces, dtype=np.int64)
+    surf = Surface(V, F)
+    ext = surf.extents()
+    if height_cm:
+        scale = height_cm / ext[0]
+    elif width_cm:
+        scale = width_cm / ext[1]
+    else:
+        scale = 1.0
+        warnings.append("no size given: mesh units were taken as cm")
+    centre = V.mean(axis=0)
+    V = (V - centre) * scale
+    # split long edges so distance lines follow the surface closely
+    for _ in range(8):
+        e = np.linalg.norm(V[F] - V[np.roll(F, 1, axis=1)], axis=2)
+        if e.max() <= detail_cm:
+            break
+        V, F = trimesh.remesh.subdivide_to_size(V, F, max_edge=detail_cm, max_iter=20)
+        V = np.asarray(V)
+        F = np.asarray(F)
+    if len(F) > 400_000:
+        warnings.append("very detailed mesh: this will be slow")
+    return Surface(V, F, warnings), (centre, scale)
+
+
+def close_holes(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """Close each hole (a loop of edges used by only one triangle) with a fan of triangles
+    around a new vertex at the hole's centre, matching the surrounding orientation."""
+    from collections import Counter
+
+    directed = [(int(a), int(b)) for f in F for a, b in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0]))]
+    count = Counter(tuple(sorted(e)) for e in directed)
+    # boundary edges, kept in the direction the adjacent triangle runs them
+    nxt: dict[int, int] = {}
+    for a, b in directed:
+        if count[tuple(sorted((a, b)))] == 1:
+            nxt[b] = a  # walk the hole the opposite way, so the new triangles face the same side
+    V = list(map(np.asarray, V))
+    F = [tuple(f) for f in F]
+    seen: set[int] = set()
+    holes = 0
+    for start in list(nxt):
+        if start in seen:
+            continue
+        loop = [start]
+        seen.add(start)
+        cur = nxt.get(start)
+        while cur is not None and cur != start and cur not in seen:
+            loop.append(cur)
+            seen.add(cur)
+            cur = nxt.get(cur)
+        if cur != start or len(loop) < 3:
+            continue
+        c = len(V)
+        V.append(np.mean([V[i] for i in loop], axis=0))
+        for i in range(len(loop)):
+            F.append((loop[i], loop[(i + 1) % len(loop)], c))
+        holes += 1
+    return np.array(V), np.array(F, dtype=np.int64), holes
+
+
+def _point_triangle(p, a, b, c):
+    """Closest points on triangles (a, b, c) to points p, all (n, 3) (Ericson's method)."""
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = np.einsum("ij,ij->i", ab, ap), np.einsum("ij,ij->i", ac, ap)
+    bp = p - b
+    d3, d4 = np.einsum("ij,ij->i", ab, bp), np.einsum("ij,ij->i", ac, bp)
+    cp = p - c
+    d5, d6 = np.einsum("ij,ij->i", ab, cp), np.einsum("ij,ij->i", ac, cp)
+    va = d3 * d6 - d5 * d4
+    vb = d5 * d2 - d1 * d6
+    vc = d1 * d4 - d3 * d2
+    denom = np.where(np.abs(va + vb + vc) < 1e-300, 1e-300, va + vb + vc)
+    v = vb / denom
+    w = vc / denom
+    out = a + ab * v[:, None] + ac * w[:, None]  # inside the face
+    sel = lambda m: m[:, None]
+    # edges
+    m = (va <= 0) & (d4 - d3 >= 0) & (d5 - d6 >= 0)
+    t = np.where(m, (d4 - d3) / np.maximum((d4 - d3) + (d5 - d6), 1e-300), 0)
+    out = np.where(sel(m), b + t[:, None] * (c - b), out)
+    m = (vb <= 0) & (d2 >= 0) & (d6 <= 0)
+    t = np.where(m, d2 / np.maximum(d2 - d6, 1e-300), 0)
+    out = np.where(sel(m), a + t[:, None] * ac, out)
+    m = (vc <= 0) & (d1 >= 0) & (d3 <= 0)
+    t = np.where(m, d1 / np.maximum(d1 - d3, 1e-300), 0)
+    out = np.where(sel(m), a + t[:, None] * ab, out)
+    # corners
+    out = np.where(sel((d6 >= 0) & (d5 <= d6)), c, out)
+    out = np.where(sel((d3 >= 0) & (d4 <= d3)), b, out)
+    out = np.where(sel((d1 <= 0) & (d2 <= 0)), a, out)
+    return out
+
+
+def surface_distance(points: np.ndarray, surf: "Surface", k: int = 12, tree=None) -> np.ndarray:
+    """Distance from each point to the surface (to the closest point on any triangle)."""
+    cent = surf.V[surf.F].mean(axis=1)
+    tree = tree or cKDTree(cent)
+    k = min(k, len(surf.F))
+    _, cand = tree.query(points, k=k)
+    best = np.full(len(points), np.inf)
+    for j in range(k):
+        f = surf.F[cand[:, j]]
+        q = _point_triangle(points, surf.V[f[:, 0]], surf.V[f[:, 1]], surf.V[f[:, 2]])
+        best = np.minimum(best, np.linalg.norm(points - q, axis=1))
+    return best
+
+
+def nearest_vertex(surf: Surface, point) -> int:
+    return int(cKDTree(surf.V).query(np.asarray(point, float))[1])

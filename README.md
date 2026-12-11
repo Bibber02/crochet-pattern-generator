@@ -98,6 +98,39 @@ Limits: very sharp corners and long straight sides come out rounder than the tar
 once stuffed, as they do in real amigurumi. The default gauge (18x20) and stuffing
 settings are starting points to calibrate from measured test pieces.
 
+## Status: milestone 5 (any closed 3D model)
+
+`--mesh` now takes any closed model, not only round ones (the AmiGo approach):
+
+- The model is cleaned (largest part kept, holes closed) and scaled: `--height-cm` is its
+  longest dimension
+- Rounds run along lines of equal distance over the surface from the start point (the
+  magic ring), computed with the heat method
+- Each round's stitch count is its length / stitch width. Increases and decreases go where
+  the surface grows or shrinks, so a lopsided shape gets its shaping on the side that needs
+  it; rounds that grow evenly keep the familiar `(sc 3, inc) x6` layout
+- Spacing: one stitch height along the surface (`uniform`), or the straight distance a stitch
+  spans, which spreads rounds where the surface bends sharply (`curvature`)
+- Search, then pick the best: several start points (the ends of the model's axes), both
+  spacings and both count styles are simulated and refined, and the closest result is kept.
+  For a model that is round around one axis, the milestone 4 method is tried too
+- The simulated stuffed piece is compared with the model in 3D (surface distance, length,
+  width) and the report gives a confidence level
+- Warnings for hollows that stuffing will push out, and for flat shapes that round out; models
+  that branch (arms, ears) are refused with a reason (separate pieces come in milestone 6)
+- New outputs: `compare.png` (model next to the simulated piece, coloured by distance) and a
+  simulated OBJ aligned to the model
+
+```
+python examples/make_models.py
+crochetgen ami --mesh examples/models/bean.stl --height-cm 7 --out bean/
+crochetgen ami --mesh model.obj --height-cm 10 --start 0,0,-5 --counts even --out piece/
+```
+
+`--start` takes `auto` (search), `top`, `bottom` (by the model file's z axis) or a point `x,y,z`
+in the model's own coordinates. `--hand left` mirrors lopsided pieces for left-handed crochet.
+`--method profile` forces the milestone 4 method.
+
 ## Install and run
 
 ```
@@ -152,5 +185,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `amigurumi.py` | Outline to rounds, then simulate, compare and refine |
 | `simulate.py` | Stuffed-piece simulator (springs plus stuffing pressure) |
 | `render3d.py` | Outline comparison and 3D preview images |
+| `mesh3d.py` | Model cleanup, heat-method distance, distance lines, surface distance |
+| `geodesic3d.py` | Model to rounds along distance lines, stitch placement, 3D fit, search and refine |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |

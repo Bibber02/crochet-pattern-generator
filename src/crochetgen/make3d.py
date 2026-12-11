@@ -11,7 +11,9 @@ from .amigurumi import AmiResult, make_amigurumi
 from .chart2d import Gauge
 from .pdf import MARGIN, PAGE, _fit, _page, _text_pages
 from .profile3d import Profile, builtin, profile_from_mesh, read_profile
-from .render3d import preview_image, profile_image
+from .geodesic3d import make_geodesic, surface_fit
+from .mesh3d import Surface, load_surface, nearest_vertex
+from .render3d import compare_image, preview_image, profile_image
 from .stitches import Terms
 from .text import write
 
@@ -76,10 +78,33 @@ def sharp_rounds(result: AmiResult, angle_deg: float = 50.0) -> list[int]:
 
 def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh: str | Path | None = None,
             width_cm: float | None = None, height_cm: float | None = None, gauge: Gauge | None = None,
-            terms: Terms = Terms.US, name: str | None = None, axis: str = "auto", start: str = "bottom",
+            terms: Terms = Terms.US, name: str | None = None, axis: str = "auto", start: str = "auto",
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
+            method: str = "auto", spacing: str = "auto", hand: str = "right", log=None,
             out_dir: str | Path | None = None) -> Result3D:
+    """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
+    ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
+    both when the model is round and keeps the closer simulated result."""
     gauge = gauge or DEFAULT_AMI_GAUGE
+    if mesh is not None and method != "profile":
+        return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms,
+                          name=name, axis=axis, start=start, step=step, iterations=iterations,
+                          target_strain=target_strain, method=method, spacing=spacing, hand=hand, log=log,
+                          out_dir=out_dir)
+    ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
+                                              height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
+                                              start="bottom" if start == "auto" else start, step=step,
+                                              iterations=iterations, target_strain=target_strain)
+    text = write(ami.pattern)
+    sharp = sharp_rounds(ami)
+    report = _report(ami, gauge, chosen, sharp, warnings)
+    if out_dir is not None:
+        _write_files(Path(out_dir), ami, name, text, report)
+    return Result3D(ami, text, report, warnings)
+
+
+def _make_round(*, shape, profile, mesh, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
+                target_strain):
     prof, warnings, auto_name = load_shape(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                            height_cm=height_cm, axis=axis, start=start)
     name = name or auto_name
@@ -93,12 +118,135 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
     else:
         ami = make_amigurumi(prof, gauge, step=int(step), **kw)
         chosen = "multiples of 6" if int(step) == 6 else f"step {step}"
-    text = write(ami.pattern)
-    sharp = sharp_rounds(ami)
-    report = _report(ami, gauge, chosen, sharp, warnings)
+    return ami, warnings, name, chosen
+
+
+def _seed_from(start: str, surf: Surface, transform) -> int | None:
+    if start in ("auto", "", None):
+        return None
+    if start in ("top", "bottom"):
+        z = surf.V[:, 2]
+        return int(np.argmax(z) if start == "top" else np.argmin(z))
+    try:
+        p = np.array([float(v) for v in start.split(",")])
+        assert p.shape == (3,)
+    except (ValueError, AssertionError):
+        raise ValueError("--start must be auto, top, bottom or a point on the model as x,y,z") from None
+    centre, scale = transform
+    return nearest_vertex(surf, (p - centre) * scale)
+
+
+def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
+               target_strain, method, spacing, hand, log, out_dir) -> Result3D:
+    name = name or path.stem
+    surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
+                                   detail_cm=min(0.25, gauge.stitch_h_cm / 2))
+    seed = _seed_from(start, surf, transform)
+    geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
+                        iterations=iterations, hand=hand, target_strain=target_strain, log=log,
+                        coords=lambda p: p / transform[1] + transform[0])
+    chosen_method = "rounds along distance lines from the start point"
+    round_note = None
+    if method == "auto" and start in ("auto", "top", "bottom"):
+        # a model that is round around one axis can also be made the milestone 4 way: try it too
+        try:
+            mp = profile_from_mesh(path, axis=axis)
+            if not any("not very round" in w for w in mp.warnings):
+                # same scale as the surface: the file's units times the scale applied to them
+                ami, _, _, chosen = _make_round(shape=None, profile=None, mesh=path, gauge=gauge, terms=terms,
+                                                name=name, axis=axis, start="bottom", step=step,
+                                                iterations=iterations, target_strain=target_strain,
+                                                width_cm=None, height_cm=mp.profile.height * transform[1])
+                fit, X, vd = surface_fit(surf, ami.sim)
+                geo.tried.append(f"round-shape method (one axis): score {fit.score:.3f}")
+                if fit.score < geo.fit.score:
+                    round_note = (ami, fit, X, vd, chosen)
+        except ValueError:
+            pass
+    if round_note is not None:
+        ami, fit, X, vd, chosen = round_note
+        text = write(ami.pattern)
+        report = _report_mesh(name, surf, gauge, ami.counts, ami.sim, fit, ami.history,
+                              f"the model is round around one axis: rounds planned from its outline; {chosen}",
+                              geo.tried, list(surf.warnings), hand)
+        res = Result3D(ami, text, report, list(surf.warnings))
+        if out_dir is not None:
+            _write_mesh_files(Path(out_dir), name, surf, ami.pattern, ami.sim, X, vd, text, report)
+        return res
+    text = write(geo.pattern)
+    chosen = (f"{chosen_method}; {geo.spacing} row spacing; "
+              + ("multiples of 6" if geo.step == 6 else "exact counts"))
+    report = _report_mesh(name, surf, gauge, geo.counts, geo.sim, geo.fit, geo.history, chosen, geo.tried,
+                          geo.warnings, hand)
+    res = Result3D(geo, text, report, geo.warnings)
     if out_dir is not None:
-        _write_files(Path(out_dir), ami, name, text, report)
-    return Result3D(ami, text, report, warnings)
+        _write_mesh_files(Path(out_dir), name, surf, geo.pattern, geo.sim, geo.aligned, geo.vdist, text, report)
+    return res
+
+
+def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, history, chosen, tried, warnings,
+                 hand) -> str:
+    _, axes = surf.principal_axes()
+    et = surf.extents(axes)
+    lines = [
+        f"Model: {et[0]:.1f} cm long, {et[1]:.1f} x {et[2]:.1f} cm across",
+        f"Gauge: {gauge.stitches_per_10cm:g} stitches x {gauge.rows_per_10cm:g} rounds per 10 cm "
+        "(a starting point: measure a swatch in your yarn and pass --gauge)",
+        f"Pattern: {len(counts)} rounds, {sum(counts)} stitches",
+        f"Method: {chosen}",
+        "",
+        "Simulated stuffed piece vs the model:",
+        f"  length {et[0] * (1 + fit.height_err):.1f} cm ({fit.height_err * 100:+.1f}%)",
+        f"  width  {et[1] * (1 + fit.width_err):.1f} cm ({fit.width_err * 100:+.1f}%)",
+        f"  surface distance: mean {fit.shape_err_mean * 100:.1f}%, worst {fit.shape_err_max * 100:.1f}% "
+        "of the model's length",
+        f"  stitches stretched by stuffing: {sim.mean_strain * 100:.1f}% on average",
+        f"  refinement: {len(history)} simulations, score {history[0][1].score:.3f} -> {fit.score:.3f} "
+        "(lower is better)",
+        f"  confidence: {_confidence(fit)}",
+    ]
+    if tried:
+        lines += ["", "Tried (score, lower is better):"] + [f"  {t}" for t in tried]
+    if hand == "right":
+        lines += ["", "Written for right-handed crochet. Left-handed crochet makes the mirror image, which "
+                  "only matters for lopsided shapes: use --hand left."]
+    if warnings:
+        lines += [""] + [f"Note: {w}" for w in warnings]
+    lines += ["", "The simulation is a model: real tension and stuffing vary. Test pieces measured against "
+              "these numbers will calibrate it."]
+    return "\n".join(lines) + "\n"
+
+
+def _confidence(fit) -> str:
+    m = fit.shape_err_mean
+    if m < 0.015 and abs(fit.height_err) < 0.05:
+        return "high (the simulated piece matches the model closely)"
+    if m < 0.03:
+        return "medium (recognisably the same shape, some differences)"
+    return "low (the stuffed piece will differ visibly from the model)"
+
+
+def _write_mesh_files(out: Path, name: str, surf: Surface, pattern, sim, aligned, vdist, text, report) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "pattern.txt").write_text(text, encoding="utf-8")
+    (out / "report.txt").write_text(report, encoding="utf-8")
+    _, axes = surf.principal_axes()
+    cmp_img = compare_image(surf.V, surf.F, aligned, sim.triangles, vdist, axes=axes,
+                            title=f"{name}: model vs simulated stuffed piece")
+    cmp_img.save(out / "compare.png")
+    base = np.array([axes[1], axes[2], axes[0]])
+    prev_img = preview_image((aligned - aligned.mean(axis=0)) @ base.T, sim.triangles)
+    prev_img.save(out / "preview.png")
+    lines = ["# crochetgen simulated shape (cm), aligned to the model"]
+    lines += [f"v {a:.5f} {b:.5f} {c:.5f}" for a, b, c in aligned]
+    lines += [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in sim.triangles]
+    (out / "simulated.obj").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    page = _text_pages(name, report, size=16)[0]
+    y = MARGIN + 50 + int(16 * 1.45) * (len(report.splitlines()) + 1)
+    room = PAGE[1] - y - MARGIN
+    page.paste(_fit(cmp_img, PAGE[0] - 2 * MARGIN, room), (MARGIN, y))
+    pages = [page] + _text_pages(f"{name}: instructions", text)
+    pages[0].save(out / "pattern.pdf", save_all=True, append_images=pages[1:], resolution=150)
 
 
 def _report(ami: AmiResult, gauge: Gauge, chosen: str, sharp: list[int], warnings: list[str]) -> str:

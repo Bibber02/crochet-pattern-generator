@@ -164,12 +164,22 @@ def _energy(xf, edges, rest, stiff, tris, p, compression=1.0):
 
 
 def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_strain: float = 0.05,
-             compression: float = 0.5, max_iter: int = 20000) -> SimResult:
-    """``target_strain``: average stretch from stuffing (0.05 = 5%). ``compression``: how much
+             compression: float = 0.5, max_iter: int = 20000, init=None) -> SimResult:
+    """``init``: optional starting positions as (points per round, bottom point, top point),
+    e.g. the stitches laid out on the 3D model; the default stacks circles.
+
+    ``target_strain``: average stretch from stuffing (0.05 = 5%). ``compression``: how much
     easier the fabric squashes than stretches (1 = same). Both are calibration settings to be
     set from measured test pieces."""
     g, rounds, bottom, top, edges, rest, stiff, tris = _structure(pattern, gauge, closed)
-    x0 = _initial(g, rounds, bottom, top, gauge)
+    if init is None:
+        x0 = _initial(g, rounds, bottom, top, gauge)
+    else:
+        pts, b, t = init
+        x0 = np.zeros((len(g.stitches) + 2, 3))
+        for row, p in zip(rounds, pts):
+            x0[row] = p
+        x0[bottom], x0[top] = b, t
     _, _, v0 = _energy(x0.ravel(), edges, rest, stiff, tris, 0.0)
     if v0 < 0:
         tris = tris[:, ::-1].copy()

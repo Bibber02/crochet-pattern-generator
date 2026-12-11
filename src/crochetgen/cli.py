@@ -65,21 +65,32 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--name")
     g.add_argument("--out", type=Path, default=Path("out"))
 
-    m = sub.add_parser("ami", help="amigurumi pattern for a shape that is round in cross-section")
+    m = sub.add_parser("ami", help="amigurumi pattern from a shape, an outline or a closed 3D model")
     src = m.add_mutually_exclusive_group(required=True)
     src.add_argument("--shape", choices=["sphere", "ellipsoid", "egg", "cone", "cylinder"])
     src.add_argument("--profile", type=Path, help="file of 'radius_cm, height_cm' points, bottom centre first")
-    src.add_argument("--mesh", type=Path, help="STL / OBJ / PLY of a round shape")
+    src.add_argument("--mesh", type=Path, help="closed 3D model: STL / OBJ / PLY / GLB / OFF")
     m.add_argument("--width-cm", type=float, help="widest diameter (sphere: the diameter)")
-    m.add_argument("--height-cm", type=float)
+    m.add_argument("--height-cm", type=float, help="height; for a 3D model its longest dimension")
     m.add_argument("--gauge", help="stitches x rounds per 10 cm from your swatch, e.g. 18x20")
-    m.add_argument("--axis", choices=["auto", "x", "y", "z"], default="auto", help="mesh: axis it is round around")
-    m.add_argument("--start", choices=["bottom", "top"], default="bottom", help="which end the magic ring goes")
+    m.add_argument("--method", choices=["auto", "geodesic", "profile"], default="auto",
+                   help="3D model: geodesic = rounds along distance lines (any closed shape), profile = round "
+                        "around one axis, auto = try both and keep the closer result")
+    m.add_argument("--axis", choices=["auto", "x", "y", "z"], default="auto",
+                   help="profile method: axis the model is round around")
+    m.add_argument("--start", default="auto",
+                   help="where the magic ring goes: auto (search), bottom, top, or for a 3D model a point x,y,z "
+                        "in the model's own coordinates")
+    m.add_argument("--spacing", choices=["auto", "uniform", "curvature"], default="auto",
+                   help="3D model: round spacing along the surface, or adapted to how sharply it bends")
     m.add_argument("--counts", choices=["auto", "even", "exact"], default="auto",
                    help="even = multiples of 6 (easy to follow), exact = closest fit, auto = even unless it costs accuracy")
+    m.add_argument("--hand", choices=["right", "left"], default="right",
+                   help="left-handed crochet mirrors the piece: matters for lopsided 3D models")
     m.add_argument("--iterations", type=int, default=10, help="simulate-and-refine passes (more = slower, better)")
     m.add_argument("--terms", choices=["US", "UK"], default="US")
     m.add_argument("--name")
+    m.add_argument("--quiet", action="store_true", help="do not print progress")
     m.add_argument("--out", type=Path, default=Path("out"))
 
     a = ap.parse_args(argv)
@@ -143,17 +154,23 @@ def _ami(a) -> int:
     from .chart2d import Gauge
     from .make3d import make_3d
 
+    if a.mesh is None and a.start not in ("auto", "top", "bottom"):
+        print("error: --start x,y,z needs --mesh", file=sys.stderr)
+        return 2
+    log = None if a.quiet else (lambda msg: print(f"  {msg}", file=sys.stderr, flush=True))
     try:
         res = make_3d(shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
                       gauge=Gauge.parse(a.gauge) if a.gauge else None, terms=Terms(a.terms), name=a.name,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
-                      iterations=a.iterations, out_dir=a.out)
+                      iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, log=log,
+                      out_dir=a.out)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(res.pattern_text)
     print(res.report)
-    print(f"Wrote pattern.txt, pattern.pdf, report.txt, profile.png, preview.png, simulated.obj to {a.out}")
+    files = sorted(p.name for p in Path(a.out).iterdir() if p.is_file())
+    print(f"Wrote {', '.join(files)} to {a.out}")
     return 0
 
 
