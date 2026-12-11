@@ -3,6 +3,7 @@
     crochetgen check pattern.txt          # verify every row adds up
     crochetgen format pattern.txt --terms UK
     crochetgen rounds 6,12,18,24,24,18,12,6 --name Ball
+    crochetgen chart photo.jpg --technique c2c --width-cm 100 --colors 6 --out out/
 """
 
 from __future__ import annotations
@@ -34,7 +35,29 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--terms", choices=["US", "UK"], default="US")
     r.add_argument("--no-stagger", action="store_true", help="keep increases in the same place every round")
 
+    g = sub.add_parser("chart", help="turn a picture into a graphgan or C2C pattern")
+    g.add_argument("image", type=Path)
+    g.add_argument("--technique", choices=["graphgan", "c2c"], default="graphgan")
+    size = g.add_mutually_exclusive_group(required=True)
+    size.add_argument("--width-cm", type=float)
+    size.add_argument("--height-cm", type=float)
+    size.add_argument("--stitches", type=int, help="width in stitches (C2C: tiles)")
+    size.add_argument("--rows", type=int, help="height in rows (C2C: tiles)")
+    g.add_argument("--gauge", help="stitches x rows per 10 cm from your swatch, e.g. 16x18 (C2C: tiles)")
+    g.add_argument("--colors", type=int, default=6, help="number of colours (with --yarns: how many to pick)")
+    g.add_argument("--yarns", type=Path, help="text file, one yarn per line: 'Name #rrggbb'")
+    g.add_argument("--min-patch", type=int, default=2, help="merge colour patches smaller than this")
+    g.add_argument("--min-run", type=int, default=1, help="merge runs within a row shorter than this")
+    g.add_argument("--hand", choices=["right", "left"], default="right")
+    g.add_argument("--corner", choices=["bottom-right", "bottom-left"], help="C2C start corner")
+    g.add_argument("--terms", choices=["US", "UK"], default="US")
+    g.add_argument("--yarn-cm-per-stitch", type=float, help="yarn used per stitch/tile, from a swatch")
+    g.add_argument("--name")
+    g.add_argument("--out", type=Path, default=Path("out"))
+
     a = ap.parse_args(argv)
+    if a.cmd == "chart":
+        return _chart(a)
     try:
         if a.cmd == "rounds":
             counts = [int(x) for x in a.counts.split(",") if x.strip()]
@@ -58,6 +81,28 @@ def main(argv: list[str] | None = None) -> int:
         for i in issues:
             print(i, file=sys.stderr)
     return 1 if errors(issues) else 0
+
+
+def _chart(a) -> int:
+    from .chart2d import Gauge, Yarn
+    from .make2d import make_2d
+    from .patterns2d import Corner, Hand
+
+    try:
+        res = make_2d(
+            a.image, a.technique, gauge=Gauge.parse(a.gauge) if a.gauge else None,
+            cols=a.stitches, rows=a.rows, width_cm=a.width_cm, height_cm=a.height_cm,
+            n_colors=a.colors, yarns=Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None,
+            min_patch=a.min_patch, min_run=a.min_run, hand=Hand(a.hand),
+            corner=Corner(a.corner) if a.corner else None, terms=Terms(a.terms), name=a.name,
+            yarn_cm_per_stitch=a.yarn_cm_per_stitch, out_dir=a.out,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(res.report)
+    print(f"Wrote pattern.txt, chart.png, chart.svg and report.txt to {a.out}")
+    return 1 if res.problems else 0
 
 
 if __name__ == "__main__":
