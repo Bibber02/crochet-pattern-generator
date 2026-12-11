@@ -225,10 +225,11 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
 
 ## Getting the app
 
-- **From GitHub**: open the repository's **Actions** tab, then **Build the app**, then the
-  latest green run. Download *Crochet-Pattern-Maker-Windows* or *Crochet-Pattern-Maker-Mac*
-  from its **Artifacts**. A version tag (`git tag v0.7.0 && git push --tags`) also puts
-  both on a **Release** page.
+- **Easiest**: the repository's **Releases** page has *Crochet-Pattern-Maker-Setup.exe*
+  (Windows) and *Crochet-Pattern-Maker-Mac.dmg* (Mac) to download. Publishing a new release
+  on GitHub builds and attaches both automatically (about 15 minutes).
+- **Latest build**: the **Actions** tab, then **Build the app**, then the latest green run;
+  the installers are under **Artifacts**.
 - **From source**: `pip install -e ".[app]"`, then run `crochetgen-app`.
 - **Build it yourself**: `pip install ".[build]"`, then `pyinstaller packaging/crochet.spec`.
   On Windows, `iscc packaging\windows-installer.iss` makes the installer.

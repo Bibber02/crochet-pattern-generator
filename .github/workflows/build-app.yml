@@ -2,12 +2,15 @@ name: Build the app
 
 # Builds the double-click app: a Windows installer (.exe) and a Mac disk image (.dmg) for Apple
 # Silicon. Each build runs the bundled app's self-test before it is uploaded. Download them from
-# the run's "Artifacts" section; a version tag (v0.7.0, ...) also puts them on a GitHub release.
+# the run's "Artifacts" section. Publishing a GitHub release (or pushing a v* tag) attaches both
+# to the release, so they can be downloaded with one click from the Releases page.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -86,7 +89,7 @@ jobs:
           path: ${{ runner.temp }}/selftest/window.png
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
     needs: [windows, mac]
     runs-on: ubuntu-latest
     steps:
@@ -94,8 +97,13 @@ jobs:
         with:
           path: out
       - run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Crochet Pattern Maker $GITHUB_REF_NAME" \
-            --notes "Windows: download and run Crochet-Pattern-Maker-Setup.exe. Mac (Apple Silicon): open Crochet-Pattern-Maker-Mac.dmg and drag the app to Applications." \
-            out/Crochet-Pattern-Maker-Windows/*.exe out/Crochet-Pattern-Maker-Mac/*.dmg
+          files="out/Crochet-Pattern-Maker-Windows/Crochet-Pattern-Maker-Setup.exe out/Crochet-Pattern-Maker-Mac/Crochet-Pattern-Maker-Mac.dmg"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" $files --repo "$GITHUB_REPOSITORY" --title "Crochet Pattern Maker $TAG" \
+              --notes "Windows: download and run Crochet-Pattern-Maker-Setup.exe. Mac (Apple Silicon): open Crochet-Pattern-Maker-Mac.dmg and drag the app to Applications."
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
