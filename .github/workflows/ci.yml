@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows is the primary target; macos-14 runs on Apple Silicon (arm64).
-        os: [windows-latest, macos-14, ubuntu-latest]
+        # Windows is the primary target; macos-latest runs on Apple Silicon (arm64).
+        os: [windows-latest, macos-latest, ubuntu-latest]
         python: ["3.12"]
     runs-on: ${{ matrix.os }}
     steps:
