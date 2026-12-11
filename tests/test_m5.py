@@ -10,6 +10,7 @@ from crochetgen.make3d import DEFAULT_AMI_GAUGE as G
 from crochetgen.make3d import make_3d
 from crochetgen.mesh3d import Surface, close_holes, load_surface, loop_length
 from crochetgen.simulate import SimResult
+from crochetgen.optimize3d import Objective, _ok, count_search, fps_seeds, run_method
 from crochetgen.stitches import Terms
 
 
@@ -112,7 +113,7 @@ def test_lopsided_model_end_to_end(tmp_path):
     shape.export(p)
     out = tmp_path / "out"
     r = make_3d(mesh=p, height_cm=6, iterations=3, step=1, spacing="uniform", start="-3,0,0",
-                method="geodesic", out_dir=out)
+                method="geodesic", effort="quick", out_dir=out)
     for f in ("pattern.txt", "report.txt", "compare.png", "preview.png", "simulated.obj", "pattern.pdf"):
         assert (out / f).stat().st_size > 0
     pat = parse(r.pattern_text)
@@ -130,7 +131,37 @@ def test_cli_mesh(tmp_path):
     m.export(p)
     out = tmp_path / "o"
     assert main(["ami", "--mesh", str(p), "--height-cm", "5", "--start", "bottom", "--counts", "exact",
-                 "--spacing", "uniform", "--method", "geodesic", "--iterations", "2", "--quiet",
+                 "--spacing", "uniform", "--method", "geodesic", "--iterations", "2", "--effort", "quick", "--quiet",
                  "--out", str(out)]) == 0
     assert not errors(check(parse((out / "pattern.txt").read_text(encoding="utf-8"))))
     assert main(["ami", "--shape", "sphere", "--width-cm", "4", "--start", "1,2,3", "--out", str(out)]) == 2
+
+
+def test_fps_seeds_spread_over_the_surface(sphere_surface):
+    s = sphere_surface
+    seeds = fps_seeds(s, 8, first=[int(np.argmin(s.V[:, 2]))])
+    assert len(set(seeds)) == 8
+    P = s.V[seeds]
+    d = np.linalg.norm(P[:, None] - P[None], axis=2) + np.eye(8) * 1e9
+    assert d.min() > 0.5 * np.linalg.norm(s.V, axis=1).mean()  # no two start points bunched
+
+
+def test_optimizers_never_lose_the_rule_result(sphere_surface):
+    s = sphere_surface
+    t = GeoTarget(s, int(np.argmin(s.V[:, 2])), G)
+    rule = run_method(t, "rule", step=1, spacing="uniform", budget=10)
+    port = run_method(t, "portfolio", step=1, spacing="uniform", budget=16)
+    assert port.sims <= 17
+    assert port.best.fit.score <= rule.best.fit.score + 1e-12
+    assert all(b <= a + 1e-12 for a, b in zip(port.trace, port.trace[1:]))  # best-so-far only improves
+    assert not errors(check(port.best.pattern))
+
+
+def test_count_search_keeps_counts_workable(sphere_surface):
+    s = sphere_surface
+    t = GeoTarget(s, int(np.argmin(s.V[:, 2])), G)
+    obj = Objective(t, step=6, spacing="uniform")
+    r = run_method(t, "rule", step=6, spacing="uniform", budget=10).best
+    count_search(obj, r, budget=6)
+    for res in obj.cache.values():
+        assert _ok(res.counts, 6) and all(c % 6 == 0 for c in res.counts)

@@ -80,7 +80,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             width_cm: float | None = None, height_cm: float | None = None, gauge: Gauge | None = None,
             terms: Terms = Terms.US, name: str | None = None, axis: str = "auto", start: str = "auto",
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
-            method: str = "auto", spacing: str = "auto", hand: str = "right", log=None,
+            method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
             out_dir: str | Path | None = None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
@@ -90,7 +90,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
         return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms,
                           name=name, axis=axis, start=start, step=step, iterations=iterations,
                           target_strain=target_strain, method=method, spacing=spacing, hand=hand, log=log,
-                          out_dir=out_dir)
+                          effort=effort, out_dir=out_dir)
     ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                               height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
                                               start="bottom" if start == "auto" else start, step=step,
@@ -137,16 +137,17 @@ def _seed_from(start: str, surf: Surface, transform) -> int | None:
 
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
-               target_strain, method, spacing, hand, log, out_dir) -> Result3D:
+               target_strain, method, spacing, hand, log, effort, out_dir) -> Result3D:
     name = name or path.stem
     surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                    detail_cm=min(0.25, gauge.stitch_h_cm / 2))
     seed = _seed_from(start, surf, transform)
     geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
-                        iterations=iterations, hand=hand, target_strain=target_strain, log=log,
+                        iterations=iterations, effort=effort, hand=hand, target_strain=target_strain, log=log,
                         coords=lambda p: p / transform[1] + transform[0])
     chosen_method = "rounds along distance lines from the start point"
     round_note = None
+    profile_sims = 0
     if method == "auto" and start in ("auto", "top", "bottom"):
         # a model that is round around one axis can also be made the milestone 4 way: try it too
         try:
@@ -158,6 +159,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                                                 iterations=iterations, target_strain=target_strain,
                                                 width_cm=None, height_cm=mp.profile.height * transform[1])
                 fit, X, vd = surface_fit(surf, ami.sim)
+                profile_sims = 2 * iterations if step == "auto" else iterations
                 geo.tried.append(f"round-shape method (one axis): score {fit.score:.3f}")
                 if fit.score < geo.fit.score:
                     round_note = (ami, fit, X, vd, chosen)
@@ -166,7 +168,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     if round_note is not None:
         ami, fit, X, vd, chosen = round_note
         text = write(ami.pattern)
-        report = _report_mesh(name, surf, gauge, ami.counts, ami.sim, fit, ami.history,
+        report = _report_mesh(name, surf, gauge, ami.counts, ami.sim, fit, geo.sims_total + profile_sims,
                               f"the model is round around one axis: rounds planned from its outline; {chosen}",
                               geo.tried, list(surf.warnings), hand)
         res = Result3D(ami, text, report, list(surf.warnings))
@@ -176,7 +178,8 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     text = write(geo.pattern)
     chosen = (f"{chosen_method}; {geo.spacing} row spacing; "
               + ("multiples of 6" if geo.step == 6 else "exact counts"))
-    report = _report_mesh(name, surf, gauge, geo.counts, geo.sim, geo.fit, geo.history, chosen, geo.tried,
+    report = _report_mesh(name, surf, gauge, geo.counts, geo.sim, geo.fit, geo.sims_total + profile_sims,
+                          chosen, geo.tried,
                           geo.warnings, hand)
     res = Result3D(geo, text, report, geo.warnings)
     if out_dir is not None:
@@ -184,7 +187,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     return res
 
 
-def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, history, chosen, tried, warnings,
+def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, sims, chosen, tried, warnings,
                  hand) -> str:
     _, axes = surf.principal_axes()
     et = surf.extents(axes)
@@ -201,8 +204,7 @@ def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, history, c
         f"  surface distance: mean {fit.shape_err_mean * 100:.1f}%, worst {fit.shape_err_max * 100:.1f}% "
         "of the model's length",
         f"  stitches stretched by stuffing: {sim.mean_strain * 100:.1f}% on average",
-        f"  refinement: {len(history)} simulations, score {history[0][1].score:.3f} -> {fit.score:.3f} "
-        "(lower is better)",
+        f"  search: {sims} simulations in all, best score {fit.score:.3f} (lower is better)",
         f"  confidence: {_confidence(fit)}",
     ]
     if tried:

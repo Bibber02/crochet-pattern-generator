@@ -82,6 +82,13 @@ class GeoTarget:
 
     def levels(self, step_cm: float, spacing: str) -> np.ndarray:
         """Distances (from the start) of the rounds, with the last round one step from the far end."""
+        key = (round(step_cm, 9), spacing)
+        cache = self.__dict__.setdefault("_levels", {})
+        if key not in cache:
+            cache[key] = self._levels_uncached(step_cm, spacing)
+        return cache[key].copy()
+
+    def _levels_uncached(self, step_cm: float, spacing: str) -> np.ndarray:
         if spacing == "uniform":
             n = max(2, int(round(self.D / step_cm)) - 1)
             return self.D / (n + 1) * np.arange(1, n + 1)
@@ -134,6 +141,7 @@ class GeoPlan:
     points: list[np.ndarray]  # stitch positions per round, in working order
     keys: list[list[str]]  # stitches of each round after the first
     path_len: float  # sum of straight distances between rounds, start to end
+    row_scale: float = 1.0
 
 
 def place_stitches(n_below: int, n_out: int, x: np.ndarray, phase: float = 0.0,
@@ -185,7 +193,9 @@ def place_stitches(n_below: int, n_out: int, x: np.ndarray, phase: float = 0.0,
 
 
 def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: int = 1,
-         spacing: str = "uniform") -> GeoPlan:
+         spacing: str = "uniform", counts: list[int] | None = None) -> GeoPlan:
+    """Rounds, counts, stitch positions and shaping. ``counts`` overrides the stitch counts
+    (one per round at this spacing; used by searches that change counts directly)."""
     g = target.gauge
     levels = target.levels(g.stitch_h_cm * row_scale, spacing)
     loops = [target.loop(lv) for lv in levels]
@@ -193,7 +203,12 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
     want = np.array([loop_length(p) for p in loops]) / g.stitch_w_cm
     if correction is not None:
         want = want * correction(u)
-    counts = _feasible(want, step)
+    if counts is None:
+        counts = _feasible(want, step)
+    elif len(counts) != len(levels):
+        raise ValueError("counts do not match the number of rounds")
+    else:
+        counts = list(counts)
     # where the seam (first stitch of each round) runs: start on the side of the second axis
     _, axes = target.surf.principal_axes()
     ref = target.surf.V[target.seed] + 1e3 * axes[1]
@@ -212,7 +227,7 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
     seed_p, top_p = target.surf.V[target.seed], target.surf.V[target.top]
     chain = [seed_p[None]] + points + [top_p[None]]
     path = sum(float(cKDTree(a).query(b)[0].mean()) for a, b in zip(chain, chain[1:]))
-    return GeoPlan(counts, levels, points, keys, path)
+    return GeoPlan(counts, levels, points, keys, path, row_scale)
 
 
 def to_pattern(p: GeoPlan, name: str, terms: Terms) -> Pattern:
@@ -301,6 +316,9 @@ class GeoResult:
     history: list[tuple[int, Fit]] = field(default_factory=list)
     tried: list[str] = field(default_factory=list)  # one line per candidate tried
     warnings: list[str] = field(default_factory=list)
+    plan: GeoPlan | None = None
+    sims_total: int = 0  # simulations run in the whole search
+    state: tuple | None = None  # (corr_u, corr_v, row_scale) that produced it
 
 
 def _sim_path(pattern: Pattern, sim: SimResult) -> np.ndarray:
@@ -316,11 +334,34 @@ def _sim_path(pattern: Pattern, sim: SimResult) -> np.ndarray:
     return np.array(d)
 
 
+def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing: str, step: int,
+             target_strain: float, compression: float) -> GeoResult:
+    """Simulate one plan and score it against the model."""
+    pattern = to_pattern(p, name, terms)
+    sim = simulate(pattern, target.gauge, closed=True, target_strain=target_strain, compression=compression,
+                   init=(p.points, target.surf.V[target.seed], target.surf.V[target.top]))
+    fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
+    return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
+                     p.levels, target.phi, plan=p)
+
+
+def plan_key(p: GeoPlan) -> tuple:
+    return tuple(tuple(k) for k in p.keys) + (tuple(p.counts),)
+
+
 def refine(target: GeoTarget, *, name: str, terms: Terms, step: int, spacing: str, iterations: int,
-           target_strain: float, compression: float) -> GeoResult:
+           target_strain: float, compression: float, start=None) -> GeoResult:
+    """The correction rule: simulate, compare round lengths and overall length with the model,
+    adjust, repeat; go back to the best and take smaller steps when a step makes things worse.
+    ``start``: (corr_u, corr_v, row_scale) to begin from."""
     corr_u = np.linspace(0, 1, 41)
     corr_v = np.ones_like(corr_u)
     row_scale, damp = 1.0, 0.7
+    if start is not None:
+        corr_v = np.interp(corr_u, start[0], start[1])
+        row_scale = start[2]
+    kw = dict(name=name, terms=terms, spacing=spacing, step=step, target_strain=target_strain,
+              compression=compression)
     best: GeoResult | None = None
     best_state = (corr_v.copy(), row_scale)
     history: list[tuple[int, Fit]] = []
@@ -328,25 +369,20 @@ def refine(target: GeoTarget, *, name: str, terms: Terms, step: int, spacing: st
     for _ in range(max(1, iterations)):
         p = plan(target, row_scale=row_scale, step=step, spacing=spacing,
                  correction=lambda x, v=corr_v: np.interp(x, corr_u, v))
-        pattern = to_pattern(p, name, terms)
-        key = tuple(tuple(k) for k in p.keys) + (tuple(p.counts),)
+        key = plan_key(p)
         if key in seen:  # the corrections no longer change the pattern: done
             break
         seen.add(key)
-        sim = simulate(pattern, target.gauge, closed=True, target_strain=target_strain, compression=compression,
-                       init=(p.points, target.surf.V[target.seed], target.surf.V[target.top]))
-        guide = np.vstack(p.points)
-        fit, X, vd = surface_fit(target.surf, sim, guide)
-        history.append((len(p.counts), fit))
-        if best is None or fit.score < best.fit.score:
-            best = GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
-                             p.levels, target.phi)
+        res = evaluate(target, p, **kw)
+        history.append((len(p.counts), res.fit))
+        if best is None or res.fit.score < best.fit.score:
+            best = res
+            best.state = (corr_u, corr_v.copy(), row_scale)
             best_state = (corr_v.copy(), row_scale)
-            best_plan = p
         else:
             corr_v, row_scale = best_state[0].copy(), best_state[1]
             damp *= 0.5
-            p, pattern, sim = best_plan, best.pattern, best.sim
+        p, pattern, sim = best.plan, best.pattern, best.sim
         # --- corrections from the (best) simulation
         g = build_graph(pattern)
         x = sim.positions
@@ -378,16 +414,43 @@ def seed_candidates(surf: Surface, min_gap: float) -> list[int]:
     return out
 
 
+# How hard to search. Chosen from the optimizer study (bench/README.md): more start points
+# help on some shapes, and the combined optimizer beats the correction rule alone everywhere.
+EFFORT = {
+    "quick": dict(seeds=0, top=1, method="rule", budget=10),
+    "normal": dict(seeds=16, top=2, method="portfolio", budget=80),
+    "thorough": dict(seeds=32, top=3, method="portfolio", budget=200),
+}
+
+
 def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms: Terms = Terms.US,
                   seed: int | None = None, step: str | int = "auto", spacing: str = "auto",
-                  iterations: int = 10, search_iterations: int = 3, hand: str = "right",
+                  iterations: int = 10, effort: str = "normal", hand: str = "right",
                   target_strain: float = 0.05, compression: float = 0.5, log=None, coords=None) -> GeoResult:
-    """Search start points, row spacings and count styles; refine the best; return it."""
+    """Search start points, round spacings and count styles, optimize the most promising, and
+    return the closest result.
+
+    1. Start points: the ends of the model's axes plus points spread evenly over it (``effort``);
+       each gets a short run of the correction rule, and the best few go on.
+    2. For each of those, both spacings and both count styles get the correction rule; the best
+       with multiples of 6 and the best with exact counts then get the full optimizer (restarts of
+       the rule, CMA-ES and a direct search on the round counts) for ``effort``'s budget.
+    3. Multiples of 6 are kept when they are nearly as close as exact counts.
+    ``iterations`` caps the correction rule's passes (``effort="quick"`` uses only the rule).
+    """
+    from .optimize3d import fps_seeds, run_method
+
+    cfg = EFFORT[effort]
     say = log or (lambda *_: None)
     where = (lambda p: _fmt(coords(p))) if coords else _fmt
     kw = dict(name=name, terms=terms, target_strain=target_strain, compression=compression)
     tried: list[str] = []
-    seeds = [seed] if seed is not None else seed_candidates(surf, 4 * gauge.stitch_h_cm)
+    if seed is not None:
+        seeds = [seed]
+    else:
+        seeds = seed_candidates(surf, 4 * gauge.stitch_h_cm)
+        if cfg["seeds"] > len(seeds):
+            seeds = fps_seeds(surf, cfg["seeds"], first=seeds)
     targets: list[GeoTarget] = []
     for s in seeds:
         t = GeoTarget(surf, s, gauge, hand)
@@ -402,35 +465,60 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
             f"rounds split into separate loops (first at {lv.min():.1f} cm from the start). Crochet each "
             "part as its own piece (split the model into parts, or give a start point with --start)."
         )
-    # 1. start point: a short refine of each candidate, keep the closest
+    # 1. start points: the correction rule from each, keep the best few
     if len(targets) > 1:
         scored = []
         for t in targets:
-            r = refine(t, step=1, spacing="uniform", iterations=search_iterations, **kw)
+            r = refine(t, step=1, spacing="uniform", iterations=iterations, **kw)
             tried.append(f"start at ({where(surf.V[t.seed])}): score {r.fit.score:.3f}")
             say(tried[-1])
             scored.append((r.fit.score, t))
-        target = min(scored, key=lambda z: z[0])[1]
+        scored.sort(key=lambda z: z[0])
+        top = [t for _, t in scored[: cfg["top"]]]
     else:
-        target = targets[0]
-    # 2. spacing and count style: full refine of each, keep the closest (multiples of 6 if nearly as good)
+        top = targets
+    # 2. spacing and count style for each of those: the correction rule (cheap) ...
     spacings = ["uniform", "curvature"] if spacing == "auto" else [spacing]
     steps = [6, 1] if step == "auto" else [int(step)]
     results = []
-    for sp_ in spacings:
+    for t in top:
+        for sp_ in spacings:
+            for st in steps:
+                r = refine(t, step=st, spacing=sp_, iterations=iterations, **kw)
+                label = f"start at ({where(surf.V[t.seed])}), " if len(top) > 1 else ""
+                tried.append(f"{label}{sp_} spacing, {'multiples of 6' if st == 6 else 'exact counts'}: "
+                             f"score {r.fit.score:.3f}")
+                say(tried[-1])
+                results.append((r, len(r.history), t))
+    # ... then the full optimizer on the most promising: the best with multiples of 6 and the best
+    # with exact counts, so the choice between them stays fair
+    if cfg["method"] != "rule":
+        finals = []
         for st in steps:
-            r = refine(target, step=st, spacing=sp_, iterations=iterations, **kw)
-            tried.append(f"{sp_} spacing, {'multiples of 6' if st == 6 else 'exact counts'}: score {r.fit.score:.3f}")
+            cands = [z for z in results if z[0].step == st]
+            if cands:
+                finals.append(min(cands, key=lambda z: z[0].fit.score))
+        for r0, _, t in finals:
+            obj = run_method(t, cfg["method"], step=r0.step, spacing=r0.spacing, budget=cfg["budget"], **kw)
+            r = obj.best
+            r.history = [(len(r.counts), r.fit)]
+            tried.append(f"optimized ({obj.sims} simulations): {r0.spacing} spacing, "
+                         f"{'multiples of 6' if r0.step == 6 else 'exact counts'}: score {r0.fit.score:.3f} "
+                         f"-> {r.fit.score:.3f}")
             say(tried[-1])
-            results.append(r)
-    best_exact = min(results, key=lambda r: r.fit.score)
-    even = [r for r in results if r.step == 6]
+            results.append((r, obj.sims, t))
+    total = sum(n for _, n, _ in results)
+    rs = [r for r, _, _ in results]
+    best_exact = min(rs, key=lambda r: r.fit.score)
+    even = [r for r in rs if r.step == 6]
     best = best_exact
     if even:
         best_even = min(even, key=lambda r: r.fit.score)
         if best_even.fit.score <= max(1.3 * best_exact.fit.score, best_exact.fit.score + 0.008):
             best = best_even
     best.tried = tried
+    best.history = [(len(best.counts), best.fit)] if not best.history else best.history
+    best.sims_total = total
     best.pattern = _with_notes(best.pattern, best.counts, True)
     best.warnings = list(surf.warnings) + dent_warnings(best) + shape_warnings(best)
     problems = errors(check(best.pattern))

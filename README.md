@@ -131,6 +131,14 @@ crochetgen ami --mesh model.obj --height-cm 10 --start 0,0,-5 --counts even --ou
 in the model's own coordinates. `--hand left` mirrors lopsided pieces for left-handed crochet.
 `--method profile` forces the milestone 4 method.
 
+### Optimizer study
+
+The search now uses a combined optimizer (the correction rule, restarts, CMA-ES and a search
+on the round counts directly) and start points spread over the whole model. On 8 benchmark
+models it gets patterns on average about twice as close as the milestone 5 rule. Details and
+numbers: [bench/README.md](bench/README.md). `--effort quick|normal|thorough` sets how hard it
+searches (normal: a few minutes per piece).
+
 ## Install and run
 
 ```
@@ -187,5 +195,6 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `render3d.py` | Outline comparison and 3D preview images |
 | `mesh3d.py` | Model cleanup, heat-method distance, distance lines, surface distance |
 | `geodesic3d.py` | Model to rounds along distance lines, stitch placement, 3D fit, search and refine |
+| `optimize3d.py` | Optimizers for the 3D search: CMA-ES, round-count search, restarts, start points |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `cli.py` | `crochetgen` command |

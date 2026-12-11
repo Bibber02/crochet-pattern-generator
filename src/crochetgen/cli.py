@@ -88,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--hand", choices=["right", "left"], default="right",
                    help="left-handed crochet mirrors the piece: matters for lopsided 3D models")
     m.add_argument("--iterations", type=int, default=10, help="simulate-and-refine passes (more = slower, better)")
+    m.add_argument("--effort", choices=["quick", "normal", "thorough"], default="normal",
+                   help="3D model: how hard to search (start points, optimizer budget). quick ~1 min, "
+                        "normal a few minutes, thorough up to half an hour for a large piece")
     m.add_argument("--terms", choices=["US", "UK"], default="US")
     m.add_argument("--name")
     m.add_argument("--quiet", action="store_true", help="do not print progress")
@@ -162,7 +165,7 @@ def _ami(a) -> int:
         res = make_3d(shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
                       gauge=Gauge.parse(a.gauge) if a.gauge else None, terms=Terms(a.terms), name=a.name,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
-                      iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, log=log,
+                      iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, log=log,
                       out_dir=a.out)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
