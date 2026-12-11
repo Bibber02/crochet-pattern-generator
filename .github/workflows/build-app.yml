@@ -1,0 +1,101 @@
+name: Build the app
+
+# Builds the double-click app: a Windows installer (.exe) and a Mac disk image (.dmg) for Apple
+# Silicon. Each build runs the bundled app's self-test before it is uploaded. Download them from
+# the run's "Artifacts" section; a version tag (v0.7.0, ...) also puts them on a GitHub release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[build]"
+      - run: pyinstaller --noconfirm packaging/crochet.spec
+      - name: Self-test the bundled app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Crochet Pattern Maker\Crochet Pattern Maker.exe" `
+               -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "self-test failed ($($p.ExitCode))" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\selftest\ami\pattern.pdf")) { throw "no pattern made" }
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          & $iscc packaging\windows-installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crochet-Pattern-Maker-Windows
+          path: dist/Crochet-Pattern-Maker-Setup.exe
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-windows
+          path: |
+            ${{ runner.temp }}/selftest/window.png
+            ${{ runner.temp }}/selftest/selftest.log
+
+  mac:
+    runs-on: macos-latest  # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[build]"
+      - run: pyinstaller --noconfirm packaging/crochet.spec
+      - name: Self-test the bundled app
+        run: |
+          "dist/Crochet Pattern Maker.app/Contents/MacOS/Crochet Pattern Maker" --selftest "$RUNNER_TEMP/selftest"
+          test -f "$RUNNER_TEMP/selftest/ami/pattern.pdf"
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Make the disk image
+        run: |
+          mkdir dmg
+          cp -R "dist/Crochet Pattern Maker.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Crochet Pattern Maker" -srcfolder dmg -ov -format UDZO \
+            dist/Crochet-Pattern-Maker-Mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crochet-Pattern-Maker-Mac
+          path: dist/Crochet-Pattern-Maker-Mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selftest-mac
+          path: ${{ runner.temp }}/selftest/window.png
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Crochet Pattern Maker $GITHUB_REF_NAME" \
+            --notes "Windows: download and run Crochet-Pattern-Maker-Setup.exe. Mac (Apple Silicon): open Crochet-Pattern-Maker-Mac.dmg and drag the app to Applications." \
+            out/Crochet-Pattern-Maker-Windows/*.exe out/Crochet-Pattern-Maker-Mac/*.dmg
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,139 @@
+"""The work behind the app's Make button, as plain functions (no Qt), so it can be tested and
+run on a background thread.
+
+Each job writes its files into a fresh folder and returns what the window shows: the pattern
+text, the report, and the pictures to preview (most useful first).
+"""
+
+from __future__ import annotations
+
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# friendly names shown in the app -> the library's names
+TECHNIQUES = {
+    "Graphgan (blanket, one square per stitch)": "graphgan",
+    "Corner to corner (C2C blanket)": "c2c",
+    "Tapestry, flat (bags, pictures)": "tapestry",
+    "Tapestry in the round (hats, baskets)": "tapestry-round",
+    "Filet (lace picture, one colour)": "filet",
+}
+EFFORTS = {"Fast (about a minute)": "quick", "Normal (a few minutes)": "normal",
+           "Best (can take much longer)": "thorough"}
+SHAPES = {"Ball": "sphere", "Egg": "egg", "Oval (ellipsoid)": "ellipsoid", "Cone": "cone", "Cylinder": "cylinder"}
+MODEL_FILES = "3D models (*.stl *.obj *.ply *.glb *.gltf *.off)"
+PICTURE_FILES = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp)"
+
+
+@dataclass
+class Settings2D:
+    picture: str
+    technique: str = "graphgan"
+    width_cm: float = 60.0
+    colors: int = 6
+    yarns_file: str | None = None
+    gauge: tuple[float, float] | None = None  # stitches, rows per 10 cm; None = the technique's default
+    terms: str = "US"
+    hand: str = "right"
+
+
+@dataclass
+class Settings3D:
+    model: str | None = None  # a file, or None for a built-in shape
+    shape: str = "sphere"
+    height_cm: float = 10.0
+    width_cm: float | None = None  # built-in shapes only
+    gauge: tuple[float, float] | None = None
+    effort: str = "normal"
+    colors: int | None = None  # None = from the model, 0 = ignore its colours
+    yarns_file: str | None = None
+    terms: str = "US"
+    hand: str = "right"
+
+
+@dataclass
+class Outcome:
+    folder: Path
+    pattern_text: str
+    report: str
+    pictures: list[Path] = field(default_factory=list)
+    pdf: Path | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def _yarns(path: str | None):
+    if not path:
+        return None
+    from ..chart2d import Yarn
+
+    yarns = Yarn.parse_list(Path(path).read_text(encoding="utf-8"))
+    if not yarns:
+        raise ValueError("the yarn list has no colours in it: write one yarn per line, like 'Cream #f5ecd7'")
+    return yarns
+
+
+def _gauge(g, default=None):
+    from ..chart2d import Gauge
+
+    return Gauge(*g) if g else default
+
+
+def _collect(folder: Path, text: str, report: str, warnings=()) -> Outcome:
+    order = ["assembly.png", "colors.png", "compare.png", "preview.png", "chart.png", "profile.png"]
+    pics = [folder / n for n in order if (folder / n).exists()]
+    pdir = folder / "pieces"
+    if pdir.is_dir():
+        pics += sorted(pdir.glob("*_colors.png")) + sorted(pdir.glob("*_compare.png"))
+    pdf = folder / "pattern.pdf"
+    return Outcome(folder, text, report, pics, pdf if pdf.exists() else None, list(warnings))
+
+
+def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
+    from ..make2d import make_2d
+    from ..patterns2d import Hand
+    from ..stitches import Terms
+
+    folder = Path(folder or tempfile.mkdtemp(prefix="crochet-"))
+    say = log or (lambda *_: None)
+    say("Reading the picture and choosing colours")
+    res = make_2d(s.picture, s.technique, gauge=_gauge(s.gauge), width_cm=s.width_cm, n_colors=s.colors,
+                  yarns=_yarns(s.yarns_file), hand=Hand(s.hand), terms=Terms(s.terms),
+                  name=Path(s.picture).stem, out_dir=folder)
+    say("Done")
+    return _collect(folder, res.pattern_text, res.report, res.problems)
+
+
+def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None = None) -> Outcome:
+    from ..make3d import DEFAULT_AMI_GAUGE, make_3d
+    from ..stitches import Terms
+
+    folder = Path(folder or tempfile.mkdtemp(prefix="crochet-"))
+    say = log or (lambda *_: None)
+    say("Reading the model")
+    kw = dict(gauge=_gauge(s.gauge, DEFAULT_AMI_GAUGE), terms=Terms(s.terms), hand=s.hand, effort=s.effort,
+              log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder)
+    if s.model:
+        res = make_3d(mesh=s.model, height_cm=s.height_cm, colors=s.colors, yarns=_yarns(s.yarns_file),
+                      name=Path(s.model).stem, **kw)
+    else:
+        res = make_3d(shape=s.shape, height_cm=s.height_cm, width_cm=s.width_cm,
+                      name=next((k for k, v in SHAPES.items() if v == s.shape), s.shape), **kw)
+    say("Done")
+    return _collect(folder, res.pattern_text, res.report, res.warnings)
+
+
+def _friendly(msg: str) -> str:
+    """Progress lines from the library, shortened for a status bar."""
+    m = msg.strip()
+    if m.startswith("trying") and "start point" in m:
+        return "Trying where to start the magic ring"
+    if m.startswith("trying") and "combination" in m:
+        return "Trying round spacings and stitch counts"
+    if m.startswith("optimizing"):
+        return "Fine-tuning the stitch counts (this is the slow part)"
+    if m.startswith("piece "):
+        return "Making " + m.split(":")[0]
+    if m.startswith("cut off"):
+        return "Splitting the model into pieces"
+    return m[:1].upper() + m[1:]

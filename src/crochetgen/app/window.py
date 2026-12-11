@@ -1,0 +1,419 @@
+"""The app window: choose a picture or a 3D model, a few plain settings, Make, then read,
+look and save. The work runs on a background thread so the window stays responsive."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget,
+                               QVBoxLayout, QWidget)
+
+from . import jobs
+
+APP_NAME = "Crochet Pattern Maker"
+
+
+class Worker(QObject):
+    progress = Signal(str)
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, settings):
+        super().__init__()
+        self.fn, self.settings = fn, settings
+
+    def run(self):
+        try:
+            out = self.fn(self.settings, log=self.progress.emit)
+        except (ValueError, OSError) as exc:  # the library's own, readable messages
+            self.failed.emit(str(exc))
+        except Exception as exc:  # anything else: still a message, not a crash
+            self.failed.emit(f"Something went wrong: {exc!r}")
+        else:
+            self.finished.emit(out)
+
+
+def _file_row(placeholder: str, filt: str, parent) -> tuple[QWidget, QLineEdit]:
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    edit = QLineEdit()
+    edit.setPlaceholderText(placeholder)
+    edit.setReadOnly(True)
+    btn = QPushButton("Choose…")
+
+    def pick():
+        f, _ = QFileDialog.getOpenFileName(parent, placeholder, edit.text() or str(Path.home()), filt)
+        if f:
+            edit.setText(f)
+
+    btn.clicked.connect(pick)
+    h.addWidget(edit, 1)
+    h.addWidget(btn)
+    return w, edit
+
+
+def _gauge_row() -> tuple[QWidget, QCheckBox, QDoubleSpinBox, QDoubleSpinBox]:
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    own = QCheckBox("My swatch:")
+    own.setToolTip("Crochet a square, count stitches and rows across 10 cm, and enter them here")
+    st, rw = QDoubleSpinBox(), QDoubleSpinBox()
+    for sb, suffix in ((st, " stitches"), (rw, " rows")):
+        sb.setRange(1, 60)
+        sb.setDecimals(1)
+        sb.setSuffix(suffix)
+        sb.setEnabled(False)
+    st.setValue(18)
+    rw.setValue(20)
+    own.toggled.connect(st.setEnabled)
+    own.toggled.connect(rw.setEnabled)
+    h.addWidget(own)
+    h.addWidget(st)
+    h.addWidget(rw)
+    h.addWidget(QLabel("in 10 cm"))
+    h.addStretch(1)
+    return w, own, st, rw
+
+
+_CAPTIONS = {"assembly": "Where the pieces go", "colors": "The finished piece in your yarn colours",
+             "compare": "The model (grey) and the simulated stuffed piece (blue = close, red = off)",
+             "preview": "The simulated stuffed piece", "chart": "The chart", "profile": "Outline: model and simulation"}
+
+
+def _caption(p: Path) -> str:
+    stem = p.stem
+    if "_" in stem:  # pieces/B_colors.png
+        letter, kind = stem.split("_", 1)
+        return f"Piece {letter}: " + _CAPTIONS.get(kind, kind).lower()
+    return _CAPTIONS.get(stem, stem)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, settings_store: QSettings | None = None):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.resize(1200, 800)
+        self.settings_store = settings_store or QSettings("crochetgen", "app")
+        self.outcome: jobs.Outcome | None = None
+        self.thread: QThread | None = None
+
+        root = QWidget()
+        lay = QHBoxLayout(root)
+        lay.addWidget(self._left(), 0)
+        lay.addWidget(self._right(), 1)
+        self.setCentralWidget(root)
+        self._restore()
+
+    # ---------------------------------------------------------------- left: what to make
+    def _left(self) -> QWidget:
+        w = QWidget()
+        w.setFixedWidth(430)
+        v = QVBoxLayout(w)
+        big = QFont()
+        big.setPointSize(big.pointSize() + 2)
+
+        step1 = QLabel("1. What do you want to make?")
+        step1.setFont(big)
+        v.addWidget(step1)
+        self.kind_flat = QRadioButton("A flat pattern from a picture (blanket, chart)")
+        self.kind_3d = QRadioButton("An amigurumi from a 3D model or a simple shape")
+        self.kind_group = QButtonGroup(self)
+        for b in (self.kind_flat, self.kind_3d):
+            self.kind_group.addButton(b)
+            v.addWidget(b)
+        self.kind_flat.setChecked(True)
+
+        step2 = QLabel("2. Settings")
+        step2.setFont(big)
+        v.addSpacing(8)
+        v.addWidget(step2)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._page_2d())
+        self.pages.addWidget(self._page_3d())
+        v.addWidget(self.pages)
+        self.kind_flat.toggled.connect(lambda on: self.pages.setCurrentIndex(0 if on else 1))
+
+        terms = QGroupBox("Stitch names and hand")
+        f = QFormLayout(terms)
+        self.terms = QComboBox()
+        self.terms.addItems(["US (single crochet = sc)", "UK (double crochet = dc)"])
+        self.hand = QComboBox()
+        self.hand.addItems(["Right-handed", "Left-handed"])
+        f.addRow("Stitch names", self.terms)
+        f.addRow("I crochet", self.hand)
+        v.addWidget(terms)
+
+        step3 = QLabel("3. Make it")
+        step3.setFont(big)
+        v.addSpacing(8)
+        v.addWidget(step3)
+        self.make_btn = QPushButton("Make the pattern")
+        self.make_btn.setMinimumHeight(44)
+        self.make_btn.setFont(big)
+        self.make_btn.clicked.connect(self.make)
+        v.addWidget(self.make_btn)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        v.addWidget(self.progress)
+        self.status = QLabel("Choose what to make, then press the button.")
+        self.status.setWordWrap(True)
+        v.addWidget(self.status)
+        v.addStretch(1)
+        return w
+
+    def _page_2d(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        row, self.picture = _file_row("Choose a picture", jobs.PICTURE_FILES, self)
+        f.addRow("Picture", row)
+        self.technique = QComboBox()
+        self.technique.addItems(list(jobs.TECHNIQUES))
+        f.addRow("Kind", self.technique)
+        self.width2d = QDoubleSpinBox()
+        self.width2d.setRange(5, 400)
+        self.width2d.setValue(60)
+        self.width2d.setSuffix(" cm wide")
+        f.addRow("Size", self.width2d)
+        self.colors2d = QSpinBox()
+        self.colors2d.setRange(2, 16)
+        self.colors2d.setValue(6)
+        f.addRow("Colours", self.colors2d)
+        row, self.yarns2d = _file_row("Optional: a list of your yarns", "Text files (*.txt)", self)
+        f.addRow("My yarns", row)
+        g, self.own2d, self.st2d, self.rw2d = _gauge_row()
+        f.addRow("Gauge", g)
+        return w
+
+    def _page_3d(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        self.src_model = QRadioButton("A 3D model file")
+        self.src_shape = QRadioButton("A simple shape")
+        self.src_model.setChecked(True)
+        src = QWidget()
+        h = QHBoxLayout(src)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.src_model)
+        h.addWidget(self.src_shape)
+        f.addRow("From", src)
+        self.model_row, self.model = _file_row("Choose a 3D model", jobs.MODEL_FILES, self)
+        f.addRow("Model", self.model_row)
+        self.shape = QComboBox()
+        self.shape.addItems(list(jobs.SHAPES))
+        self.shape.setEnabled(False)
+        f.addRow("Shape", self.shape)
+        self.src_model.toggled.connect(lambda on: (self.model_row.setEnabled(on), self.shape.setEnabled(not on)))
+        self.height3d = QDoubleSpinBox()
+        self.height3d.setRange(2, 100)
+        self.height3d.setValue(10)
+        self.height3d.setSuffix(" cm tall (longest side)")
+        f.addRow("Size", self.height3d)
+        self.effort = QComboBox()
+        self.effort.addItems(list(jobs.EFFORTS))
+        self.effort.setCurrentIndex(1)
+        f.addRow("Accuracy", self.effort)
+        self.colors3d = QComboBox()
+        self.colors3d.addItems(["As in the model", "One colour (ignore the model's colours)"]
+                               + [f"{n} colours" for n in range(2, 9)])
+        f.addRow("Colours", self.colors3d)
+        row, self.yarns3d = _file_row("Optional: a list of your yarns", "Text files (*.txt)", self)
+        f.addRow("My yarns", row)
+        g, self.own3d, self.st3d, self.rw3d = _gauge_row()
+        f.addRow("Gauge", g)
+        note = QLabel("Arms, legs and ears are made as separate pieces, with where to sew each one.")
+        note.setWordWrap(True)
+        f.addRow(note)
+        return w
+
+    # ---------------------------------------------------------------- right: the result
+    def _right(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        self.tabs = QTabWidget()
+        self.pattern_view = QPlainTextEdit()
+        self.pattern_view.setReadOnly(True)
+        mono = QFont("Menlo" if QApplication.platformName() == "cocoa" else "Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        self.pattern_view.setFont(mono)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.scroll = scroll
+        self._new_pictures()
+        self.report_view = QPlainTextEdit()
+        self.report_view.setReadOnly(True)
+        self.tabs.addTab(self.pattern_view, "Pattern")
+        self.tabs.addTab(scroll, "Pictures")
+        self.tabs.addTab(self.report_view, "How close it is")
+        v.addWidget(self.tabs, 1)
+        bar = QHBoxLayout()
+        self.pdf_btn = QPushButton("Open the PDF")
+        self.save_btn = QPushButton("Save all files…")
+        for b in (self.pdf_btn, self.save_btn):
+            b.setEnabled(False)
+            b.setMinimumHeight(36)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        self.pdf_btn.clicked.connect(self.open_pdf)
+        self.save_btn.clicked.connect(self.save)
+        v.addLayout(bar)
+        return w
+
+    # ---------------------------------------------------------------- actions
+    def _gauge(self, own, st, rw):
+        return (st.value(), rw.value()) if own.isChecked() else None
+
+    def gather(self):
+        """The settings as the job needs them, or an error message for the person."""
+        terms = "US" if self.terms.currentIndex() == 0 else "UK"
+        hand = "right" if self.hand.currentIndex() == 0 else "left"
+        if self.kind_flat.isChecked():
+            if not self.picture.text():
+                return None, "Choose a picture first."
+            s = jobs.Settings2D(picture=self.picture.text(), technique=jobs.TECHNIQUES[self.technique.currentText()],
+                                width_cm=self.width2d.value(), colors=self.colors2d.value(),
+                                yarns_file=self.yarns2d.text() or None,
+                                gauge=self._gauge(self.own2d, self.st2d, self.rw2d), terms=terms, hand=hand)
+            return (jobs.run_2d, s), None
+        if self.src_model.isChecked() and not self.model.text():
+            return None, "Choose a 3D model file first (or pick a simple shape)."
+        ci = self.colors3d.currentIndex()
+        colors = None if ci == 0 else 0 if ci == 1 else ci
+        s = jobs.Settings3D(model=self.model.text() if self.src_model.isChecked() else None,
+                            shape=jobs.SHAPES[self.shape.currentText()], height_cm=self.height3d.value(),
+                            gauge=self._gauge(self.own3d, self.st3d, self.rw3d),
+                            effort=jobs.EFFORTS[self.effort.currentText()], colors=colors,
+                            yarns_file=self.yarns3d.text() or None, terms=terms, hand=hand)
+        return (jobs.run_3d, s), None
+
+    def make(self):
+        job, problem = self.gather()
+        if problem:
+            QMessageBox.information(self, APP_NAME, problem)
+            return
+        self._remember()
+        fn, settings = job
+        self.make_btn.setEnabled(False)
+        self.progress.setRange(0, 0)  # busy
+        self.status.setText("Working… you can leave this window open.")
+        self.thread = QThread()
+        self.worker = Worker(fn, settings)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self.status.setText)
+        self.worker.finished.connect(self.show_outcome)
+        self.worker.failed.connect(self.show_error)
+        for sig in (self.worker.finished, self.worker.failed):
+            sig.connect(self.thread.quit)
+        self.thread.start()
+
+    def _done(self):
+        self.make_btn.setEnabled(True)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(1)
+
+    def show_error(self, msg: str):
+        self._done()
+        self.progress.setValue(0)
+        self.status.setText("It did not work. See the message.")
+        QMessageBox.warning(self, APP_NAME, msg)
+
+    def show_outcome(self, out: jobs.Outcome):
+        self._done()
+        self.outcome = out
+        self.pattern_view.setPlainText(out.pattern_text)
+        self.report_view.setPlainText(out.report)
+        self._new_pictures()
+        width = max(400, self.scroll.viewport().width() - 30)
+        for p in out.pictures:
+            cap = QLabel(_caption(p))
+            bold = cap.font()
+            bold.setBold(True)
+            cap.setFont(bold)
+            img = QLabel()
+            pix = QPixmap(str(p))
+            if pix.width() > width:
+                pix = pix.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation)
+            img.setPixmap(pix)
+            img.setFixedSize(pix.size())
+            self.pictures_lay.addWidget(cap)
+            self.pictures_lay.addWidget(img)
+        self.pictures_lay.addStretch(1)
+        self.pdf_btn.setEnabled(out.pdf is not None)
+        self.save_btn.setEnabled(True)
+        self.tabs.setCurrentIndex(0)
+        self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
+
+    def _new_pictures(self):
+        self.pictures = QWidget()
+        self.pictures_lay = QVBoxLayout(self.pictures)
+        self.pictures_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.scroll.setWidget(self.pictures)  # the old one is deleted with it
+
+    def open_pdf(self):
+        if self.outcome and self.outcome.pdf:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.outcome.pdf)))
+
+    def save(self, folder: str | None = None):
+        if not self.outcome:
+            return
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Save the pattern files in", str(Path.home()))
+        if not folder:
+            return
+        stem = Path(self.picture.text() or self.model.text() or self.shape.currentText()).stem or "pattern"
+        dest = Path(folder) / f"{stem} pattern"
+        i = 2
+        while dest.exists():
+            dest = Path(folder) / f"{stem} pattern {i}"
+            i += 1
+        shutil.copytree(self.outcome.folder, dest)
+        self.status.setText(f"Saved in {dest}")
+        return dest
+
+    # ---------------------------------------------------------------- remembering settings
+    def _widgets(self):
+        return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
+                "height3d": self.height3d, "effort": self.effort, "terms": self.terms, "hand": self.hand,
+                "st2d": self.st2d, "rw2d": self.rw2d, "own2d": self.own2d,
+                "st3d": self.st3d, "rw3d": self.rw3d, "own3d": self.own3d}
+
+    def _remember(self):
+        s = self.settings_store
+        for k, wdg in self._widgets().items():
+            if isinstance(wdg, QComboBox):
+                s.setValue(k, wdg.currentIndex())
+            elif isinstance(wdg, QCheckBox):
+                s.setValue(k, wdg.isChecked())
+            else:
+                s.setValue(k, wdg.value())
+        s.setValue("kind3d", self.kind_3d.isChecked())
+
+    def _restore(self):
+        s = self.settings_store
+        for k, wdg in self._widgets().items():
+            val = s.value(k)
+            if val is None:
+                continue
+            try:
+                if isinstance(wdg, QComboBox):
+                    wdg.setCurrentIndex(int(val))
+                elif isinstance(wdg, QCheckBox):
+                    wdg.setChecked(val in (True, "true", "1"))
+                elif isinstance(wdg, QSpinBox):
+                    wdg.setValue(int(float(val)))
+                else:
+                    wdg.setValue(float(val))
+            except (TypeError, ValueError):
+                pass
+        if s.value("kind3d") in (True, "true"):
+            self.kind_3d.setChecked(True)

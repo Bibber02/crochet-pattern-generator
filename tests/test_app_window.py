@@ -1,0 +1,105 @@
+"""Milestone 7: the app window, run headless (skipped where PySide6 is not installed)."""
+import os
+import time
+
+import pytest
+
+from crochetgen.app import jobs
+
+QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="the app needs PySide6 (pip install .[app])")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def win(qapp, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from crochetgen.app.window import MainWindow
+
+    store = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    w = MainWindow(store)
+    yield w
+    w.close()
+
+
+def _wait(qapp, cond, timeout=300):
+    end = time.time() + timeout
+    while not cond() and time.time() < end:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert cond(), "the job did not finish in time"
+
+
+def test_missing_file_is_asked_for(win):
+    win.kind_flat.setChecked(True)
+    job, problem = win.gather()
+    assert job is None and "picture" in problem
+    win.kind_3d.setChecked(True)
+    win.src_model.setChecked(True)
+    job, problem = win.gather()
+    assert job is None and "3D model" in problem
+
+
+def test_gather_3d_settings(win):
+    win.kind_3d.setChecked(True)
+    win.src_model.setChecked(True)
+    win.model.setText("/x/bear.ply")
+    win.own3d.setChecked(True)
+    win.st3d.setValue(22)
+    win.rw3d.setValue(24)
+    (fn, s), problem = win.gather()
+    assert problem is None and fn is jobs.run_3d
+    assert s.model == "/x/bear.ply" and s.gauge == (22, 24) and s.colors is None
+
+
+def test_make_runs_in_background_and_saves(win, qapp, tmp_path, monkeypatch):
+    real = jobs.run_3d
+    monkeypatch.setattr(jobs, "run_3d", lambda s, log=None: real(s, tmp_path / "job", log, jobs=1))
+    win.kind_3d.setChecked(True)
+    win.src_shape.setChecked(True)
+    win.effort.setCurrentIndex(0)  # fast
+    win.height3d.setValue(6)
+    win.make()
+    assert not win.make_btn.isEnabled()  # the window returned at once; the work is on a thread
+    _wait(qapp, lambda: win.make_btn.isEnabled())
+    assert win.outcome is not None
+    assert win.pattern_view.toPlainText().strip()
+    assert win.pdf_btn.isEnabled() and win.save_btn.isEnabled()
+    dest = win.save(str(tmp_path / "saved"))
+    assert (dest / "pattern.pdf").exists()
+    again = win.save(str(tmp_path / "saved"))
+    assert again != dest and again.exists()  # never overwrites an earlier save
+
+
+def test_failure_shows_a_message(win, qapp, monkeypatch):
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: shown.append(a[2]))
+
+    def boom(s, log=None):
+        raise ValueError("this model has holes")
+
+    monkeypatch.setattr(jobs, "run_3d", boom)
+    win.kind_3d.setChecked(True)
+    win.src_shape.setChecked(True)
+    win.make()
+    _wait(qapp, lambda: win.make_btn.isEnabled(), 30)
+    assert shown == ["this model has holes"]
+
+
+def test_settings_are_remembered(qapp, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from crochetgen.app.window import MainWindow
+
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    a = MainWindow(store)
+    a.terms.setCurrentIndex(1)
+    a.width2d.setValue(80)
+    a._remember()
+    b = MainWindow(store)
+    assert b.terms.currentIndex() == 1 and b.width2d.value() == 80
