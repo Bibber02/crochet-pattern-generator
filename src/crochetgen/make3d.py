@@ -110,6 +110,10 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
                           target_strain=target_strain, compression=compression, method=method,
                           spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
                           pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir)
+    from . import live
+
+    live.begin(piece=name or shape or "")
+    live.expect(2 * iterations if step == "auto" else iterations)
     ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
                                               height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
                                               start="bottom" if start == "auto" else start, step=step,
@@ -195,17 +199,21 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     chosen_method = "rounds along distance lines from the start point"
     round_note = None
     profile_sims = 0
-    if method == "auto" and start in ("auto", "top", "bottom"):
+    from . import live
+
+    if method == "auto" and start in ("auto", "top", "bottom") and not live.stopped():
         # a model that is round around one axis can also be made the milestone 4 way: try it too
         try:
             mp = profile_from_mesh(path, axis=axis)
             if not any("not very round" in w for w in mp.warnings):
                 # same scale as the surface: the file's units times the scale applied to them
-                ami, _, _, chosen = _make_round(shape=None, profile=None, mesh=path, gauge=gauge, terms=terms,
-                                                name=name, axis=axis, start="bottom", step=step,
-                                                iterations=iterations, target_strain=target_strain,
-                                                compression=compression,
-                                                width_cm=None, height_cm=mp.profile.height * transform[1])
+                (log or (lambda *_: None))("checking a second way of planning the rounds")
+                with live.quiet():
+                    ami, _, _, chosen = _make_round(shape=None, profile=None, mesh=path, gauge=gauge, terms=terms,
+                                                    name=name, axis=axis, start="bottom", step=step,
+                                                    iterations=iterations, target_strain=target_strain,
+                                                    compression=compression,
+                                                    width_cm=None, height_cm=mp.profile.height * transform[1])
                 fit, X, vd = surface_fit(surf, ami.sim)
                 profile_sims = 2 * iterations if step == "auto" else iterations
                 geo.tried.append(f"round-shape method (one axis): score {fit.score:.3f}")

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import live
 from .geodesic3d import GeoResult, GeoTarget, evaluate, plan, plan_key, refine
 from .mesh3d import Surface
 
@@ -41,6 +42,9 @@ class Objective:
     def __call__(self, p) -> float:
         key = plan_key(p)
         if key not in self.cache:
+            if self.best is not None and live.stopped():
+                raise live.Stopped
+
             res = evaluate(self.target, p, **self.kw)
             if getattr(p, "theta", None) is not None:
                 th = p.theta
@@ -230,8 +234,18 @@ def fps_seeds(surf: Surface, n: int, first: list[int] | None = None) -> list[int
 
 def run_method(target: GeoTarget, method: str, *, step: int, spacing: str, budget: int, seed: int = 0,
                **kw) -> Objective:
-    """One optimizer on one start point and spacing, ``budget`` simulations at most."""
+    """One optimizer on one start point and spacing, ``budget`` simulations at most. When the
+    person asks to stop (``live.stopped()``), it returns at once with the best so far."""
     obj = Objective(target, step=step, spacing=spacing, **kw)
+    try:
+        _run_method(obj, target, method, step=step, spacing=spacing, budget=budget, seed=seed)
+    except live.Stopped:
+        pass
+    return obj
+
+
+def _run_method(obj: Objective, target: GeoTarget, method: str, *, step: int, spacing: str, budget: int,
+                seed: int) -> None:
     rkw = dict(name=obj.kw["name"], terms=obj.kw["terms"], step=step, spacing=spacing,
                target_strain=obj.kw["target_strain"], compression=obj.kw["compression"])
     if method == "rule":
@@ -282,7 +296,6 @@ def run_method(target: GeoTarget, method: str, *, step: int, spacing: str, budge
         inverse_stuffing(obj, obj.best, budget=budget - obj.sims, heights=not method.endswith("-sc"))
     else:
         raise ValueError(method)
-    return obj
 
 
 def _best_state(obj: Objective):

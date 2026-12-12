@@ -25,6 +25,7 @@ from .chart2d import Gauge
 from .checker import check, errors
 from .compress import compress
 from .graph import build_graph
+from . import live
 from .mesh3d import Surface, loop_length, project_on_loop, resample_loop, surface_distance
 from .pattern import Op, Pattern, Row, RowKind
 from .rounds import GOLDEN, plan_round
@@ -412,6 +413,7 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
     sim = simulate(pattern, target.gauge, closed=True, target_strain=target_strain, compression=compression,
                    init=(p.points, target.surf.V[target.seed], target.surf.V[target.top]))
     fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
+    live.simulated(fit.score, X, sim.triangles)
     return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
                      p.levels, target.phi, plan=p)
 
@@ -438,6 +440,11 @@ def refine(target: GeoTarget, *, name: str, terms: Terms, step: int, spacing: st
     history: list[tuple[int, Fit]] = []
     seen: set = set()
     for _ in range(max(1, iterations)):
+        if live.stopped():
+            if best is not None:
+                break
+            if start is not None:  # a restart inside an optimizer: it keeps its best so far
+                raise live.Stopped
         p = plan(target, row_scale=row_scale, step=step, spacing=spacing,
                  correction=lambda x, v=corr_v: np.interp(x, corr_u, v))
         key = plan_key(p)
@@ -507,11 +514,13 @@ def _screen_job(args):
     """Worker: one start point, checked for branches and refined with the correction rule."""
     surf, seed, gauge, hand, kw, iterations, step, spacing, fabric = args
     _use_fabric(fabric)
+    live._reset_worker()
     t = GeoTarget(surf, seed, gauge, hand)
     if t.branches:
         return seed, None, 0
     r = refine(t, step=step, spacing=spacing, iterations=iterations, **kw)
     r.target = None  # the caller has the surface; keep the result small
+    live.flush()
     return seed, r, len(r.history)
 
 
@@ -521,10 +530,12 @@ def _optimize_job(args):
 
     surf, seed, gauge, hand, kw, method, step, spacing, budget, fabric = args
     _use_fabric(fabric)
+    live._reset_worker()
     t = GeoTarget(surf, seed, gauge, hand)
     obj = run_method(t, method, step=step, spacing=spacing, budget=budget, **kw)
     r = obj.best
     r.target = None
+    live.flush()
     return seed, r, obj.sims
 
 
@@ -570,6 +581,12 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         seeds += [int(s) for s in extra_seeds if s not in seeds]
         if cfg["seeds"] > len(seeds):
             seeds = fps_seeds(surf, cfg["seeds"], first=seeds)
+    _, view_axes = surf.principal_axes()
+    live.begin(model=(surf.V, surf.F), axes=view_axes, piece=name)
+    n_spc = 2 if spacing == "auto" else 1
+    n_stp = 2 if step == "auto" else 1
+    later = cfg["top"] * n_spc * n_stp * iterations + (n_stp * len(cfg["methods"]) * cfg["budget"])
+    live.expect(len(seeds) * iterations + later)
     # 1. start points: the correction rule from each, keep the best few
     say(f"trying {len(seeds)} start point(s)")
     screened = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, 1, "uniform", fabric) for s in seeds], jobs)
@@ -592,6 +609,10 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     good.sort()
     top = [s for _, s, _ in good[: cfg["top"]]]
     sims = sum(n for _, _, n in screened)
+    if live.stopped():  # asked to stop: keep the closest start point's result
+        by_seed = {s: r for s, r, _ in screened if r is not None}
+        return _finish([(by_seed[s], 0, s) for s in top], sims, tried, surf, gauge, hand, where, extra_cost)
+    live.expect(later)
     # 2. spacing and count style for each of those: the correction rule (cheap) ...
     spacings = ["uniform", "curvature"] if spacing == "auto" else [spacing]
     steps = [6, 1] if step == "auto" else [int(step)]
@@ -600,6 +621,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         steps = [1]  # a small piece: multiples of 6 would jump between 6 and 12 stitches
     combos = [(s, sp_, st) for s in top for sp_ in spacings for st in steps]
     say(f"trying {len(combos)} spacing / count combination(s)")
+    live.expect(len(combos) * iterations + n_stp * len(cfg["methods"]) * cfg["budget"])
     out = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, st, sp_, fabric) for s, sp_, st in combos], jobs)
     results = []
     for (s, sp_, st), (_, r, n) in zip(combos, out):
@@ -609,7 +631,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         results.append((r, n, s))
     # ... then the full optimizer on the most promising: the best with multiples of 6 and the best
     # with exact counts, so the choice between them stays fair
-    if cfg["methods"]:
+    if cfg["methods"] and not live.stopped():
         finals = []
         for st in steps:
             cands = [z for z in results if z[0].step == st]
@@ -618,6 +640,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         work = [(r0, s, m) for r0, _, s in finals for m in cfg["methods"]]
         say(f"optimizing {len(finals)} candidate(s) with {len(cfg['methods'])} optimizer(s), "
             f"{cfg['budget']} simulations each")
+        live.expect(len(work) * cfg["budget"])
         jobs_in = [(surf, s, gauge, hand, kw, m, r0.step, r0.spacing, cfg["budget"], fabric) for r0, s, m in work]
         for (r0, _, m), (s, r, n) in zip(work, pmap(_optimize_job, jobs_in, jobs)):
             r.history = [(len(r.counts), r.fit)]
@@ -626,6 +649,12 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
                          f"-> {r.fit.score:.3f}")
             say(tried[-1])
             results.append((r, n, s))
+    return _finish(results, sims, tried, surf, gauge, hand, where, extra_cost)
+
+
+def _finish(results, sims, tried, surf, gauge, hand, where, extra_cost) -> GeoResult:
+    """The closest of ``results`` ((result, simulations, seed)), with multiples of 6 kept when
+    they are nearly as close as exact counts, its notes and its check."""
     total = sims + sum(n for _, n, _ in results)
     for r, _, _ in results:
         r.target = surf

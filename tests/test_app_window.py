@@ -107,15 +107,18 @@ def test_my_colours(win, qapp, tmp_path):
 
 def test_make_runs_in_background_and_saves(win, qapp, tmp_path, monkeypatch):
     real = jobs.run_3d
-    monkeypatch.setattr(jobs, "run_3d", lambda s, log=None: real(s, tmp_path / "job", log, jobs=1))
+    monkeypatch.setattr(jobs, "run_3d", lambda s, log=None, watch=None: real(s, tmp_path / "job", log, jobs=1,
+                                                                             watch=watch))
     win.kind_3d.setChecked(True)
     win.src_shape.setChecked(True)
     win.effort.setCurrentIndex(0)  # fast
     win.height3d.setValue(6)
     win.make()
     assert not win.make_btn.isEnabled()  # the window returned at once; the work is on a thread
+    assert win.tabs.tabText(0) == "Watch it work"  # the live view, while it works
     _wait(qapp, lambda: win.make_btn.isEnabled())
     assert win.outcome is not None
+    assert win.tabs.indexOf(win.live_panel) < 0 and win.tabs.tabText(0) == "Pattern"
     assert win.pattern_view.toPlainText().strip()
     assert win.pdf_btn.isEnabled() and win.save_btn.isEnabled()
     dest = win.save(str(tmp_path / "saved"))
@@ -128,7 +131,7 @@ def test_failure_shows_a_message(win, qapp, monkeypatch):
     shown = []
     monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: shown.append(a[2]))
 
-    def boom(s, log=None):
+    def boom(s, log=None, watch=None):
         raise ValueError("this model has holes")
 
     monkeypatch.setattr(jobs, "run_3d", boom)
@@ -160,7 +163,7 @@ def test_large_repair_shows_a_message(win, qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: shown.append(a[2]))
     note = f"large parts of the model were missing and were guessed (about 30% of the surface), so {GUESS_ALERT}"
 
-    def fake(s, log=None):
+    def fake(s, log=None, watch=None):
         return jobs.Outcome(tmp_path, "Rnd 1: 6 sc in a magic ring", "report", warnings=["a small note", note])
 
     monkeypatch.setattr(jobs, "run_3d", fake)
@@ -170,3 +173,26 @@ def test_large_repair_shows_a_message(win, qapp, monkeypatch, tmp_path):
     _wait(qapp, lambda: win.make_btn.isEnabled(), 30)
     assert len(shown) == 1 and shown[0].startswith("Large parts") and "small note" not in shown[0]
     assert "guessed" in win.status.text()
+
+
+def test_stop_keeps_the_closest_so_far(win, qapp, tmp_path, monkeypatch):
+    """The live tab shows the closest shape so far; Stop ends the search early and still gives
+    a full pattern, marked as stopped early."""
+    real = jobs.run_3d
+    monkeypatch.setattr(jobs, "run_3d", lambda s, log=None, watch=None: real(s, tmp_path / "job", log, jobs=1,
+                                                                             watch=watch))
+    win.kind_3d.setChecked(True)
+    win.src_shape.setChecked(True)
+    win.effort.setCurrentIndex(1)
+    win.height3d.setValue(8)
+    win.make()
+    _wait(qapp, lambda: win.live_panel.view.shape is not None or win.make_btn.isEnabled(), 120)
+    assert win.live_panel.view.shape is not None  # a shape was shown while it worked
+    win.live_panel.grab()  # draws without errors
+    win.live_panel.stop_btn.click()
+    assert not win.live_panel.stop_btn.isEnabled()
+    _wait(qapp, lambda: win.make_btn.isEnabled(), 120)
+    assert win.outcome.stopped_early
+    assert win.report_view.toPlainText().startswith("Stopped early")
+    assert win.pattern_view.toPlainText().strip()
+    assert "Stopped early" in win.status.text()
