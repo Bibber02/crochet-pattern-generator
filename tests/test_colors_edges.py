@@ -249,3 +249,12 @@ def test_outline_uses_the_nearest_yarn():
              Yarn("Navy", (30, 40, 90))]
     chart = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3, yarns=yarns)
     assert {p.name for p in chart.palette} == {"Cream", "Cherry", "Black"}
+
+
+def test_mid_grey_takes_a_grey_not_a_pale_blue():
+    # the knight's crossguard: a grey between the dark and light grey yarns came out sky blue,
+    # which is a hair closer in plain OKLab but clearly the wrong kind of colour
+    pal = np.array([[0.778, -0.054, -0.070], [0.535, 0.0, 0.0], [0.817, 0.0, 0.0]])
+    fine = np.full((4, 4, 3), [0.674, 0.0, 0.0])
+    assert assign_cells(fine, pal, 1, 1, chroma_weight=1.0)[0, 0] == 0
+    assert assign_cells(fine, pal, 1, 1, chroma_weight=1.5)[0, 0] in (1, 2)

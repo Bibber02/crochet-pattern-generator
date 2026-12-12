@@ -2,7 +2,7 @@
 ; Installs for the current user only, so it needs no administrator password.
 #define Name "Crochet Pattern Maker"
 #ifndef Version
-  #define Version "0.9.1"
+  #define Version "0.9.2"
 #endif
 
 [Setup]

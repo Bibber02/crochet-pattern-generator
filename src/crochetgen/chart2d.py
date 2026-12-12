@@ -215,7 +215,7 @@ PRESENT = 0.25
 
 
 def assign_cells(fine: np.ndarray, palette_lab: np.ndarray, rows: int, cols: int,
-                 present: float = PRESENT) -> np.ndarray:
+                 present: float = PRESENT, chroma_weight: float = 1.0) -> np.ndarray:
     """Chart cell -> palette index: the colour nearest the cell's average, chosen only among
     colours that are really in the cell.
 
@@ -225,7 +225,13 @@ def assign_cells(fine: np.ndarray, palette_lab: np.ndarray, rows: int, cols: int
     its nearest colour, and only colours with at least ``present`` of the votes may be
     chosen (the most-voted one always may). Among those the cell's average decides, so a
     thin line stays thin and soft shading keeps its in-between tones.
+
+    ``chroma_weight`` scales hue/saturation differences as in palette choice: with 1.5 a
+    medium grey between a dark and a light grey yarn takes one of the greys, not a pale
+    sky blue that is a hair closer in plain OKLab.
     """
+    scale = np.array([1.0, chroma_weight, chroma_weight])
+    fine, palette_lab = fine * scale, palette_lab * scale
     near = np.linalg.norm(fine[..., None, :] - palette_lab, axis=-1).argmin(-1)
     votes = np.stack([_box((near == i).astype(float)[..., None], rows, cols)[..., 0]
                       for i in range(len(palette_lab))])  # (colours, rows, cols)
@@ -304,7 +310,7 @@ def reduce_colors(lab: np.ndarray, n_colors: int | None, yarns: list[Yarn] | Non
         colours = [(tuple(int(v) for v in oklab_to_rgb8(c)), f"{color_name(oklab_to_rgb8(c))} ({to_hex(oklab_to_rgb8(c))})") for c in centres]
     rows, cols = lab.shape[:2]
     if fine is not None and st.by_parts:
-        grid = assign_cells(fine, centres, rows, cols)
+        grid = assign_cells(fine, centres, rows, cols, chroma_weight=st.chroma_weight)
     else:
         grid = ((flat[:, None, :] - centres[None]) ** 2).sum(-1).argmin(axis=1).reshape(rows, cols)
     return _drop_unused(grid, colours)
@@ -661,7 +667,7 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
             colours = colours + [line_colour]
             line_idx = len(colours) - 1
         pal_lab = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
-        grid = assign_cells(fine, pal_lab, nr, nc)  # solid dark areas may still use the outline yarn
+        grid = assign_cells(fine, pal_lab, nr, nc, chroma_weight=st.chroma_weight)  # solid dark areas may still use the outline yarn
     grid = cleanup(grid, pal_lab, fill_target, min_patch=min_patch, min_run=min_run)
     if lines is not None:
         grid[lines.stitches] = line_idx  # after cleanup: a diagonal line is a row of lone stitches
