@@ -224,6 +224,31 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   (`--selftest FOLDER`) on each before uploading
 - Headless tests for the jobs and the window (`tests/test_app*.py`)
 
+## Colours that look right, and smooth edges (2D)
+
+- **Small distinct colours are kept.** Plain k-means minimises squared error per stitch,
+  so a big shaded sky gets three blues while a small red cape disappears into a muddy
+  brown. Colours are now chosen from many small clusters, each weighed by the square root
+  of its area and by how *different* it is (hue counts double; near-blacks count as one,
+  using OKLab lightness with a toe). The same scoring picks from your own yarn list
+  (`chart2d.salient_palette`)
+- **Outlines stay crisp.** A stitch half on a black outline and half on white takes the
+  colour covering most of it, not the nearest colour to the grey average (which may be
+  a red that is nowhere there) (`chart2d.assign_cells`)
+- **Two picture styles**, `--style drawing` (default; the two points above) and
+  `--style photo` (colours follow the shading, each stitch takes its average colour)
+- **Smooth edges** for graphgan, `--smooth-edges`: rows of hdc where some stitches along
+  outlines are dc (a third of a row taller) or sc (a third shorter), so colour boundaries
+  can sit between rows, as in the wave stitch. Each column's boundaries stay within a
+  third of a row of level, so the fabric stays flat; side, top and bottom edges stay
+  straight and every row keeps its stitch count. A small dynamic programme per column
+  picks the heights; the chart draws stitches at their real heights and marks them, and
+  the report gives how much closer the outline gets (`crochetgen/edges2d.py`)
+
+```
+crochetgen chart card.jpg --stitches 60 --colors 6 --style drawing --smooth-edges --out out/
+```
+
 ## Open and broken models
 
 Many downloaded models are not one closed surface. `--mesh` and the app repair them on

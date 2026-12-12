@@ -57,6 +57,21 @@ def test_gather_3d_settings(win):
     assert s.model == "/x/bear.ply" and s.gauge == (22, 24) and s.colors is None
 
 
+def test_gather_2d_picture_style_and_smooth_edges(win):
+    win.kind_flat.setChecked(True)
+    win.picture.setText("/x/card.png")
+    win.technique.setCurrentIndex(0)  # graphgan
+    win.style2d.setCurrentIndex(1)
+    win.smooth2d.setChecked(True)
+    (fn, s), problem = win.gather()
+    assert problem is None and fn is jobs.run_2d
+    assert s.style == "photo" and s.smooth_edges
+    win.technique.setCurrentIndex(1)  # C2C: smooth edges do not apply
+    assert not win.smooth2d.isEnabled()
+    (fn, s), _ = win.gather()
+    assert not s.smooth_edges
+
+
 def test_make_runs_in_background_and_saves(win, qapp, tmp_path, monkeypatch):
     real = jobs.run_3d
     monkeypatch.setattr(jobs, "run_3d", lambda s, log=None: real(s, tmp_path / "job", log, jobs=1))

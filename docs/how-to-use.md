@@ -51,6 +51,16 @@ The window has three steps on the left.
 - **Size**: how wide the blanket, or how tall the toy, will be in centimetres.
 - **Colours**: how many yarn colours to use. For 3D models, *As in the model* uses
   the model's own colours if it has any.
+- **Picture is a** (pictures): *Drawing, cartoon or logo* gives every clearly
+  different colour its own yarn, even a small one like a red cape or an eye, and keeps
+  outlines crisp. *Photo or painting* spends the colours on shading instead and keeps
+  soft edges soft. If a colour you expected is missing, try one more colour.
+- **Edges** (graphgan only): *Smooth edges with taller and shorter stitches* works the
+  rows in half double crochet (hdc). Along outlines, some stitches become a double
+  crochet (dc, taller, marked with a small up triangle on the chart) or a single crochet
+  (sc, shorter, down triangle), so curves and slopes look less like stairs. The row
+  above always evens it out again, so the rows stay straight at the sides and every row
+  has the same number of stitches. Measure your gauge in hdc for the right size.
 - **Accuracy** (amigurumi): *Normal* takes a few minutes. *Best* can take much
   longer but tries harder to match the shape.
 - **My yarns** (optional): a text file with the yarns you own, one per line, like

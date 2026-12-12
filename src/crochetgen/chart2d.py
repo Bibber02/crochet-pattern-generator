@@ -98,6 +98,11 @@ class Chart:
     palette: list[PaletteColor]
     gauge: Gauge
     target_lab: np.ndarray = field(repr=False)  # (rows, cols, 3) cell-average colour of the picture
+    # Smooth edges (see edges2d): where each row boundary sits, in thirds of a row, BOTTOM first,
+    # shape (rows+1, cols). None: plain rows of one stitch height.
+    edge_offsets: np.ndarray | None = field(default=None, repr=False)
+    # Smooth edges: colour error against the picture at a third of a row, without and with them.
+    edge_error: tuple[float, float] | None = None
 
     @property
     def rows(self) -> int:
@@ -113,6 +118,18 @@ class Chart:
 
     def letters(self) -> np.ndarray:
         return np.array([p.letter for p in self.palette])[self.grid]
+
+    @property
+    def smooth_edges(self) -> bool:
+        return self.edge_offsets is not None
+
+    def stitch_keys(self, base: str = "sc") -> np.ndarray:
+        """Stitch per cell (top row first): ``base`` everywhere, or with smooth edges
+        'hdc' rows with 'sc' (shorter) and 'dc' (taller) along outlines."""
+        if self.edge_offsets is None:
+            return np.full(self.grid.shape, base, dtype=object)
+        from .edges2d import stitch_keys
+        return stitch_keys(self.edge_offsets)
 
     def counts(self) -> dict[str, int]:
         c = np.bincount(self.grid.ravel(), minlength=len(self.palette))
@@ -170,54 +187,216 @@ def cell_average_lab(rgb8: np.ndarray, rows: int, cols: int) -> np.ndarray:
     return linear_to_oklab(_box(lin, rows, cols))
 
 
-def cell_spread(rgb8: np.ndarray, rows: int, cols: int, sub: int = 4) -> np.ndarray:
+def fine_lab(rgb8: np.ndarray, rows: int, cols: int, sub: int = 4) -> np.ndarray:
+    """The picture in OKLab on a grid ``sub`` times finer than the chart, (rows*sub, cols*sub, 3)."""
+    lin = srgb_to_linear(rgb8.astype(np.float64) / 255.0)
+    return linear_to_oklab(_box(lin, rows * sub, cols * sub))
+
+
+def cell_spread(rgb8: np.ndarray, rows: int, cols: int, sub: int = 4, fine: np.ndarray | None = None) -> np.ndarray:
     """How mixed each cell is: RMS OKLab distance of its parts from the cell mean, (rows, cols).
 
     Cells on a boundary between two colours average to an in-between colour that
     is not really in the picture; a high spread flags them so colour choice does
     not waste a yarn on edge blends.
     """
-    lin = srgb_to_linear(rgb8.astype(np.float64) / 255.0)
-    fine = linear_to_oklab(_box(lin, rows * sub, cols * sub))
+    fine = fine_lab(rgb8, rows, cols, sub) if fine is None else fine
     mean = _box(fine, rows, cols)
     sq = _box(fine ** 2, rows, cols)
     return np.sqrt(np.clip((sq - mean ** 2).sum(-1), 0, None))
 
 
+# Beyond about this OKLab distance a colour is simply "wrong" for a part of a stitch:
+# being further wrong does not make it look worse. Used so a mixed cell takes the colour
+# that matches most of it, instead of an in-between colour that matches none of it.
+MISMATCH = 0.08
+
+
+def assign_cells(fine: np.ndarray, palette_lab: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    """Chart cell -> palette index, judged on the cell's parts rather than its average.
+
+    A cell half black outline and half white horse averages to grey; the nearest
+    yarn to grey may be a red or a skin tone that is nowhere in that part of the
+    picture. Scoring each colour by how well it matches every part of the cell,
+    with errors capped at ``MISMATCH``, picks the colour that covers most of the cell
+    (black or white), and is the same as the nearest colour for an even cell.
+    """
+    cost = np.empty((len(palette_lab), rows, cols))
+    for i, c in enumerate(palette_lab):
+        d = np.linalg.norm(fine - c, axis=-1)
+        rho = d / (1.0 + d / MISMATCH)  # ~d for small errors, levels off at MISMATCH
+        cost[i] = _box(rho[..., None], rows, cols)[..., 0]
+    return cost.argmin(axis=0)
+
+
+@dataclass(frozen=True)
+class PictureStyle:
+    """How colours are chosen and placed; pick the one that matches the picture.
+
+    ``drawing`` (cartoons, illustrations, logos, tarot cards): flat areas and outlines.
+    Every clearly different colour gets a yarn even if it covers little of the picture,
+    hue differences count double, and a stitch on an outline takes the colour that
+    covers most of it, so outlines stay crisp instead of turning into in-between colours.
+
+    ``photo`` (photographs, paintings): smooth shading. Colours follow how much of the
+    picture they cover a little more, hue and lightness count the same (shading levels
+    matter), and each stitch takes the colour nearest its average, which keeps soft
+    gradients soft. Small distinct colours are still kept, just less eagerly.
+    """
+
+    name: str
+    area_power: float  # importance of a colour cluster ~ area ** area_power
+    chroma_weight: float  # how much more a hue/saturation difference counts than lightness
+    by_parts: bool  # judge each stitch on its parts (crisp) instead of its average (smooth)
+
+
+STYLES = {
+    "drawing": PictureStyle("drawing", 0.5, 2.0, True),
+    "photo": PictureStyle("photo", 0.75, 1.0, False),
+}
+DEFAULT_STYLE = "drawing"
+
+
+def picture_style(style: "str | PictureStyle | None") -> PictureStyle:
+    if isinstance(style, PictureStyle):
+        return style
+    try:
+        return STYLES[style or DEFAULT_STYLE]
+    except KeyError as exc:
+        raise ValueError(f"picture style must be one of {tuple(STYLES)}") from exc
+
+
 def reduce_colors(lab: np.ndarray, n_colors: int | None, yarns: list[Yarn] | None = None,
-                  seed: int = 0, spread: np.ndarray | None = None
+                  seed: int = 0, spread: np.ndarray | None = None, fine: np.ndarray | None = None,
+                  style: "str | PictureStyle | None" = None
                   ) -> tuple[np.ndarray, list[tuple[tuple[int, int, int], str]]]:
     """Returns (grid of indices, [(rgb, name)]) for the chosen colours.
 
-    ``spread`` (from ``cell_spread``) down-weights mixed edge cells when choosing
-    colours; every cell is still assigned to its nearest chosen colour.
+    Colours are chosen so that every *distinct* colour in the picture is covered, not
+    only the ones that fill the most area (see ``salient_palette``); with ``yarns`` they
+    are chosen from that list. ``spread`` (from ``cell_spread``) down-weights mixed edge
+    cells when choosing colours. With ``fine`` (from ``fine_lab``) and a style that asks
+    for it, cells are judged on their parts (``assign_cells``); otherwise each takes the
+    colour nearest its average.
     """
+    st = picture_style(style)
     flat = lab.reshape(-1, 3)
     # 0.02 OKLab ~ a clearly visible difference: cells mixed more than that count much less.
     w = np.ones(len(flat)) if spread is None else 1.0 / (1.0 + (spread.ravel() / 0.02) ** 2)
     if yarns:
         ylab = np.array([rgb8_to_oklab(np.array(y.rgb)) for y in yarns])
-        dist = ((flat[:, None, :] - ylab[None]) ** 2).sum(-1)  # cells x yarns
         k = len(yarns) if not n_colors or n_colors >= len(yarns) else n_colors
-        chosen = _best_subset(dist * w[:, None], k)
-        labels = np.argmin(dist[:, chosen], axis=1)
+        centres, chosen = salient_palette(flat, w, k, candidates=ylab, seed=seed, style=st)
         colours = [(yarns[i].rgb, yarns[i].name) for i in chosen]
     else:
         if not n_colors:
             raise ValueError("give a number of colours or a yarn list")
-        # cluster unique colours with their counts as weights: same result, much faster
-        uniq, inv = np.unique(np.round(flat, 4), axis=0, return_inverse=True)
-        inv = inv.ravel()
-        uw = np.bincount(inv, weights=w, minlength=len(uniq))
-        centres, _ = kmeans(uniq, n_colors, weights=uw, seed=seed)
-        labels = ((flat[:, None, :] - centres[None]) ** 2).sum(-1).argmin(axis=1)
+        centres, _ = salient_palette(flat, w, n_colors, seed=seed, style=st)
         colours = [(tuple(int(v) for v in oklab_to_rgb8(c)), to_hex(oklab_to_rgb8(c))) for c in centres]
-    grid = labels.reshape(lab.shape[:2])
+    rows, cols = lab.shape[:2]
+    if fine is not None and st.by_parts:
+        grid = assign_cells(fine, centres, rows, cols)
+    else:
+        grid = ((flat[:, None, :] - centres[None]) ** 2).sum(-1).argmin(axis=1).reshape(rows, cols)
     return _drop_unused(grid, colours)
 
 
+# A colour patch covering at least this share of the picture counts as a feature in its own
+# right (an eye, a cape, a logo) and is weighed by how *distinct* it is, not only by its size.
+# Smaller specks (noise, stray pixels) count only by their size.
+SALIENT_SHARE = 0.004
+# Clusters closer than this (in the salience distance) count as one area when weighing them.
+NEIGHBOURHOOD = 0.06
+# Saturated colours catch the eye: a colour 0.1 OKLab chroma (a clear red, orange or blue)
+# away from grey counts this much extra, on top of its area.
+VIVID = 1.0
+
+
+def _toe(L: np.ndarray) -> np.ndarray:
+    """OKLab lightness with Ottosson's 'toe': near-blacks closer together, as the eye sees them
+    (plain OKLab puts #0c0604 as far from #000000 as orange is from skin)."""
+    k1, k2 = 0.206, 0.03
+    k3 = (1 + k1) / (1 + k2)
+    x = k3 * L - k1
+    return 0.5 * (x + np.sqrt(x * x + 4 * k2 * k3 * L))
+
+
+def _salience_distance(a: np.ndarray, b: np.ndarray, chroma_weight: float) -> np.ndarray:
+    """OKLab distance with toe-corrected lightness and hue/saturation differences scaled by
+    ``chroma_weight``, shape (len(a), len(b))."""
+    a, b = a.copy(), b.copy()
+    a[:, 0], b[:, 0] = _toe(np.clip(a[:, 0], 0, None)), _toe(np.clip(b[:, 0], 0, None))
+    diff = a[:, None, :] - b[None]
+    return np.sqrt(diff[..., 0] ** 2 + chroma_weight ** 2 * (diff[..., 1] ** 2 + diff[..., 2] ** 2))
+
+
+def salient_palette(points: np.ndarray, weights: np.ndarray, k: int, *,
+                    candidates: np.ndarray | None = None, seed: int = 0,
+                    style: "str | PictureStyle | None" = None) -> tuple[np.ndarray, list[int]]:
+    """Pick ``k`` colours that look right to the eye. Returns (colours in OKLab, indices).
+
+    Plain k-means minimises *squared error per stitch*, so large areas with gentle
+    shading (a sky, a white horse) win several near-identical shades while a small but
+    clearly different colour (a red cape) is merged into a muddy in-between. People
+    see it the other way round: a missing hue is far more noticeable than a missing
+    shade. So:
+
+    1. Group the picture's colours into many small clusters (over-segmentation).
+    2. Give each cluster an importance: its area, times the area of all similar-looking
+       clusters to the power ``area_power - 1`` (below 0), so a big area counts less per
+       stitch than a small one. Areas under ``SALIENT_SHARE`` of the picture are not
+       boosted, so specks of noise do not count as features. Saturated colours count a
+       little extra (``VIVID``).
+    3. Choose the ``k`` colours that minimise importance x distance (not squared), where
+       hue differences are weighted by the style's ``chroma_weight``.
+
+    With ``candidates`` (a fixed list such as the crocheter's yarns, in OKLab) the choice
+    is among those colours and they are returned unchanged with their indices; otherwise
+    the choice is among the clusters and each is then refined to the average of the
+    nearby clusters it stands for.
+    """
+    st = picture_style(style)
+    pts = np.asarray(points, dtype=np.float64)
+    w = np.asarray(weights, dtype=np.float64)
+    # Snap to a 0.005 OKLab grid (half the smallest visible difference) before clustering:
+    # no visible change, and a photo's tens of thousands of colours become a few thousand.
+    uniq, inv = np.unique(np.round(pts / 0.005) * 0.005, axis=0, return_inverse=True)
+    uw = np.bincount(inv.ravel(), weights=w, minlength=len(uniq))
+    n_clusters = min(len(uniq), max(32, 4 * k))
+    centres, lab_u = kmeans(uniq, n_clusters, weights=uw, restarts=4, seed=seed)
+    mass = np.bincount(lab_u, weights=uw, minlength=len(centres))
+    keep = mass > 0
+    renum = np.cumsum(keep) - 1
+    point_cluster = renum[lab_u[inv.ravel()]]  # cluster of every input point
+    centres, mass = centres[keep], mass[keep]
+    share = mass / mass.sum()
+    # Compress by the area of the cluster's *neighbourhood* (clusters that look alike), not of
+    # the cluster alone: a shaded sky split into twenty clusters is still one big area.
+    near = _salience_distance(centres, centres, st.chroma_weight) < NEIGHBOURHOOD
+    area = near.astype(float) @ share
+    importance = share * np.maximum(area, SALIENT_SHARE) ** (st.area_power - 1.0)
+    importance *= 1.0 + VIVID * np.hypot(centres[:, 1], centres[:, 2]) / 0.1
+    pool = centres if candidates is None else np.asarray(candidates, dtype=np.float64)
+    dist = _salience_distance(centres, pool, st.chroma_weight)  # clusters x pool
+    chosen = _best_subset(dist * importance[:, None], min(k, len(pool)))
+    if candidates is not None:
+        return pool[chosen], chosen
+    # Refine each chosen colour to the mean of the picture's colours in the clusters it
+    # stands for, but only clusters close to it, so a vivid accent is not pulled towards
+    # blended edge colours.
+    owner = dist[:, chosen].argmin(axis=1)
+    out = pool[chosen].copy()
+    for i, j in enumerate(chosen):
+        near = (owner == i) & (dist[:, j] < NEIGHBOURHOOD)
+        sel = near[point_cluster] & (w > 0)
+        if sel.any():
+            out[i] = np.average(pts[sel], axis=0, weights=w[sel])
+    return out, chosen
+
+
 def _best_subset(dist: np.ndarray, k: int) -> list[int]:
-    """Choose k yarns minimising total squared colour error: greedy build, then swap until no gain."""
+    """Choose k columns (yarns) minimising the sum over rows of the smallest chosen cost:
+    greedy build, then swap until no gain. ``dist`` is rows x yarns, any non-negative cost."""
     n_yarns = dist.shape[1]
     if k >= n_yarns:
         return list(range(n_yarns))
@@ -329,11 +508,14 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
                rows: int | None = None, height_cm: float | None = None, n_colors: int | None = 6,
                yarns: list[Yarn] | None = None, min_patch: int = 2, min_run: int = 1,
                max_colors_per_row: int | None = None, max_changes_per_row: int | None = None,
+               style: "str | PictureStyle | None" = None, smooth_edges: bool = False,
                seed: int = 0) -> Chart:
     nr, nc = grid_size(image.shape, gauge, cols=cols, width_cm=width_cm, rows=rows, height_cm=height_cm)
     target = cell_average_lab(image, nr, nc)
-    spread = cell_spread(image, nr, nc)
-    grid, colours = reduce_colors(target, n_colors, yarns, seed=seed, spread=spread)
+    fine = fine_lab(image, nr, nc)
+    spread = cell_spread(image, nr, nc, fine=fine)
+    grid, colours = reduce_colors(target, n_colors, yarns, seed=seed, spread=spread, fine=fine,
+                                  style=style)
     pal_lab = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
     grid = cleanup(grid, pal_lab, target, min_patch=min_patch, min_run=min_run)
     # Row limits are hard rules (they decide whether the piece can be made comfortably),
@@ -352,7 +534,14 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
         raise ValueError(f"at most {len(letters)} colours are supported")
     palette = [PaletteColor(letters[remap[i]], colours[i][0], colours[i][1]) for i in range(len(colours))]
     palette.sort(key=lambda p: p.letter)
-    return Chart(remap[grid], palette, gauge, target)
+    chart = Chart(remap[grid], palette, gauge, target)
+    if smooth_edges:
+        from .edges2d import edge_offsets, sub_row_error, sub_row_target
+        sub = sub_row_target(image, nr, nc)
+        lab = np.array([rgb8_to_oklab(np.array(p.rgb)) for p in palette])
+        chart.edge_offsets = edge_offsets(chart.grid, lab, sub)
+        chart.edge_error = (sub_row_error(chart.grid, lab, sub), sub_row_error(chart.grid, lab, sub, chart.edge_offsets))
+    return chart
 
 
 # ------------------------------------------------------------------ row limits (tapestry, graphgan)

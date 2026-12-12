@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .chart2d import DEFAULT_GAUGE, Chart, Gauge, Yarn, load_image, make_chart, make_filet_chart
+from .chart2d import (DEFAULT_GAUGE, Chart, Gauge, Yarn, load_image, make_chart, make_filet_chart,
+                      picture_style)
 from .checker import check, errors
 from .patterns2d import (Corner, Hand, c2c_rows, c2c_text, check_c2c, check_filet, filet_rows, filet_text,
                          graphgan_pattern, tapestry_pattern)
@@ -21,6 +22,24 @@ TECHNIQUES = ("graphgan", "c2c", "tapestry", "tapestry-round", "filet")
 DEFAULT_GAUGE.setdefault("tapestry", Gauge(16, 18))  # sc with carried yarn; often a little taller
 DEFAULT_GAUGE.setdefault("tapestry-round", Gauge(16, 18))
 DEFAULT_GAUGE.setdefault("filet", Gauge(4, 4))  # squares per 10 cm; very yarn dependent
+# Smooth edges work the rows in hdc: a little narrower and much taller than sc rows.
+SMOOTH_GAUGE = Gauge(15, 11)
+
+STYLE_NOTE = {
+    "drawing": "Picture style: drawing (every clearly different colour kept, crisp outlines). "
+               "For photos try the photo style.",
+    "photo": "Picture style: photo (colours follow the shading, soft edges). For cartoons, "
+             "logos and drawings try the drawing style.",
+}
+
+SMOOTH_NOTE = (
+    "Smooth edges: rows are worked in hdc (ch 2 to turn, not counted as a stitch). Along "
+    "outlines some stitches are dc (taller, marked with an up triangle on the chart) or sc "
+    "(shorter, down triangle), so the colour edge sits a third of a row higher or lower. "
+    "The row above always evens it out again, so every row stays straight at the sides "
+    "and has the same number of stitches. Work every stitch into the top of the stitch "
+    "below, as usual."
+)
 
 SINGULAR = {"stitches": "stitch", "tiles": "tile", "squares": "square"}
 UNITS = {"graphgan": "stitches", "tapestry": "stitches", "tapestry-round": "stitches",
@@ -61,10 +80,19 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             max_changes_per_row: int | None = None, hand: Hand = Hand.RIGHT,
             corner: Corner | None = None, terms: Terms = Terms.US, name: str | None = None,
             yarn: YarnUse | None = None, lean: float = 0.0, invert: bool = False,
+            style: str | None = None, smooth_edges: bool = False,
             out_dir: str | Path | None = None, pdf: bool = True) -> Result2D:
+    """Picture to pattern files.
+
+    ``style``: 'drawing' (default) or 'photo', see ``chart2d.PictureStyle``.
+    ``smooth_edges`` (graphgan only): hdc rows with sc and dc along outlines, see ``edges2d``.
+    """
     if technique not in TECHNIQUES:
         raise ValueError(f"technique must be one of {TECHNIQUES}")
-    gauge = gauge or DEFAULT_GAUGE[technique]
+    if smooth_edges and technique != "graphgan":
+        raise ValueError("smooth edges work for graphgan only (rows of one colour per stitch, worked flat)")
+    style = picture_style(style).name
+    gauge = gauge or (SMOOTH_GAUGE if smooth_edges else DEFAULT_GAUGE[technique])
     name = name or Path(image_path).stem
     image = load_image(image_path)
     size = dict(cols=cols, rows=rows, width_cm=width_cm, height_cm=height_cm)
@@ -72,13 +100,15 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     if technique.startswith("tapestry") and max_colors_per_row is None:
         max_colors_per_row = 3  # more carried strands make thick, stiff fabric
 
+    starts, c2c_corner, square, notes = None, None, False, []
     if technique == "filet":
         chart = make_filet_chart(image, gauge, invert=invert, min_patch=min_patch, **size)
     else:
         chart = make_chart(image, gauge, n_colors=n_colors, yarns=yarns, min_patch=min_patch, min_run=min_run,
-                           max_colors_per_row=max_colors_per_row, max_changes_per_row=max_changes_per_row, **size)
+                           max_colors_per_row=max_colors_per_row, max_changes_per_row=max_changes_per_row,
+                           style=style, smooth_edges=smooth_edges, **size)
+        notes.append(STYLE_NOTE[style])
 
-    starts, c2c_corner, square, notes = None, None, False, []
     if technique == "c2c":
         corner = corner or (Corner.BOTTOM_RIGHT if hand is Hand.RIGHT else Corner.BOTTOM_LEFT)
         text = c2c_text(chart, corner, terms, name)
@@ -91,10 +121,14 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     else:
         if technique == "graphgan":
             pattern = graphgan_pattern(chart, hand, terms, name)
+            if chart.smooth_edges:
+                notes.append(SMOOTH_NOTE)
         else:
             pattern = tapestry_pattern(chart, hand, terms, name, in_round=in_round, lean=lean)
             notes.append(TAPESTRY_NOTE)
         text = write(pattern)
+        if chart.smooth_edges:
+            text = SMOOTH_NOTE + "\n\n" + text
         problems = [str(i) for i in errors(check(pattern))]
         if in_round:
             starts = ["right" if hand is Hand.RIGHT else "left"] * chart.rows
@@ -178,6 +212,12 @@ def _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_co
         acc = chart.accuracy()
         lines.append(f"Colour accuracy (delta E vs picture, lower is better; ~2 is barely visible): "
                      f"mean {acc['mean']:.1f}, 95% of cells under {acc['p95']:.1f}, worst {acc['max']:.1f}")
+        if chart.smooth_edges:
+            kinds = chart.stitch_keys()
+            n_dc, n_sc = int((kinds == "dc").sum()), int((kinds == "sc").sum())
+            before, after = chart.edge_error
+            lines.append(f"Smooth edges: {n_dc} dc (taller) and {n_sc} sc (shorter) among the hdc; "
+                         f"outline error at a third of a row {before:.1f} -> {after:.1f} delta E")
     else:
         changed = float((np.asarray(chart.grid) != np.argmin(
             [[((chart.target_lab - np.array(_lab(p.rgb))) ** 2).sum(-1) for p in chart.palette]], axis=1)[0]).mean())
