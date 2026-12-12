@@ -182,3 +182,51 @@ def test_cli_style_and_smooth_edges(tmp_path):
                  "--smooth-edges", "--no-pdf", "--out", str(out)]) == 0
     report = (out / "report.txt").read_text()
     assert "Picture style: photo" in report and "Smooth edges:" in report
+
+
+# ------------------------------------------------------------------ outlines (drawing style)
+
+def ring(width=4) -> np.ndarray:
+    im = Image.new("RGB", (400, 400), (240, 235, 225))
+    d = ImageDraw.Draw(im)
+    d.ellipse([60, 60, 340, 340], fill=(200, 40, 40), outline=(20, 20, 25), width=width)
+    return np.asarray(im)
+
+
+def test_thin_outline_becomes_a_one_stitch_line():
+    from scipy import ndimage as ndi
+
+    from crochetgen.chart2d import find_outlines
+
+    chart = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3)
+    dark = min(chart.palette, key=lambda p: sum(p.rgb))
+    assert sum(dark.rgb) < 120  # a 4-pixel line in 10-pixel stitches still gets its own yarn
+    line = chart.grid == chart.palette.index(dark)
+    # a closed ring, about as many stitches as the circle is long, and one stitch wide
+    circumference = np.pi * 28  # diameter 280 px = 28 stitches
+    assert 0.8 * circumference < line.sum() < 1.6 * circumference
+    filled = ndi.binary_fill_holes(line)
+    assert filled.sum() > line.sum() + 400  # it encloses the red inside
+    assert not ndi.binary_erosion(line).any()  # never two stitches thick both ways
+    # inside is red, outside is the background: the ink does not bleed into either
+    red = min(chart.palette, key=lambda p: abs(p.rgb[0] - 200) + p.rgb[1])
+    assert (chart.grid[18:22, 18:22] == chart.palette.index(red)).all()
+    assert find_outlines(ring(), 40, 40) is not None
+
+
+def test_no_outlines_in_flat_colour_or_photo_style():
+    from crochetgen.chart2d import find_outlines
+
+    flat = np.zeros((200, 200, 3), dtype=np.uint8)
+    flat[:, :100] = (200, 40, 40)
+    flat[:, 100:] = (40, 60, 160)
+    assert find_outlines(flat, 20, 20) is None
+    photo = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3, style="photo")
+    assert len(photo.palette) == 3
+
+
+def test_outline_uses_the_nearest_yarn():
+    yarns = [Yarn("Cream", (240, 235, 225)), Yarn("Cherry", (200, 40, 40)), Yarn("Black", (15, 15, 20)),
+             Yarn("Navy", (30, 40, 90))]
+    chart = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3, yarns=yarns)
+    assert {p.name for p in chart.palette} == {"Cream", "Cherry", "Black"}

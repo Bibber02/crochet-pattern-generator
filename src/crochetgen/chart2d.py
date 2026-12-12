@@ -25,7 +25,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from .color import delta_e, kmeans, oklab_to_rgb8, parse_hex, rgb8_to_oklab, linear_to_oklab, srgb_to_linear, to_hex
+from .color import (delta_e, kmeans, linear_to_oklab, linear_to_srgb, oklab_to_linear, oklab_to_rgb8, parse_hex,
+                    rgb8_to_oklab, srgb_to_linear, to_hex)
 
 
 @dataclass(frozen=True)
@@ -241,8 +242,9 @@ class PictureStyle:
     ``drawing`` (cartoons, illustrations, logos, tarot cards): flat areas and outlines.
     Every clearly different colour gets a yarn even if it covers little of the picture,
     hue differences count 1.5 times, and a stitch only takes a colour that is really in
-    its part of the picture, so outlines do not turn into a third colour (a red outline
-    where black meets grey).
+    its part of the picture. Dark outlines are found first and drawn as lines one stitch
+    wide in their own yarn, and the areas between them are coloured as if the lines were
+    not there, so lines neither vanish nor bleed into the colours next to them.
 
     ``photo`` (photographs, paintings): smooth shading. Colours follow how much of the
     picture they cover a little more, hue and lightness count the same (shading levels
@@ -254,10 +256,11 @@ class PictureStyle:
     area_power: float  # importance of a colour cluster ~ area ** area_power
     chroma_weight: float  # how much more a hue/saturation difference counts than lightness
     by_parts: bool  # judge each stitch on its parts (crisp) instead of its average (smooth)
+    outlines: bool = False  # find dark outlines and draw them one stitch wide (see find_outlines)
 
 
 STYLES = {
-    "drawing": PictureStyle("drawing", 0.5, 1.5, True),
+    "drawing": PictureStyle("drawing", 0.5, 1.5, True, outlines=True),
     "photo": PictureStyle("photo", 0.75, 1.0, False),
 }
 DEFAULT_STYLE = "drawing"
@@ -510,6 +513,88 @@ def _merge_short_runs(g, palette_lab, target_lab, min_run) -> bool:
     return changed
 
 
+# ------------------------------------------------------------------ outlines (drawing style)
+
+# An outline pixel is this much darker (OKLab lightness) than the area around it ...
+LINE_CONTRAST = 0.12
+# ... and darker than this. Colour areas lighter than mid grey are never lines.
+LINE_MAX_L = 0.45
+# A stitch shows the outline when the line covers at least this share of it ...
+LINE_COVER = 0.12
+# ... and at least this share of the most-covered stitch next to it (keeps lines one wide).
+LINE_PEAK = 0.6
+
+
+@dataclass
+class Outlines:
+    cover: np.ndarray  # (rows, cols) share of each stitch covered by outline
+    stitches: np.ndarray  # (rows, cols) bool: stitches that show the outline
+    lab: np.ndarray  # outline colour in OKLab
+    fill: np.ndarray  # the picture with outlines painted over by their surroundings (uint8 RGB)
+
+
+def thin(mask: np.ndarray) -> np.ndarray:
+    """Zhang-Suen thinning: shrink a band of stitches to a line one stitch wide that keeps
+    its shape, its ends and its connections (no gaps)."""
+    m = np.pad(mask.astype(bool), 1)
+    while True:
+        changed = False
+        for step in (0, 1):
+            p = [np.roll(np.roll(m, -dy, 0), -dx, 1) for dy, dx in
+                 ((-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1))]
+            n = sum(q.astype(int) for q in p)
+            a = sum(((~p[i]) & p[(i + 1) % 8]).astype(int) for i in range(8))
+            if step == 0:
+                c = ~(p[0] & p[2] & p[4]) & ~(p[2] & p[4] & p[6])
+            else:
+                c = ~(p[0] & p[2] & p[6]) & ~(p[0] & p[4] & p[6])
+            drop = m & (n >= 2) & (n <= 6) & (a == 1) & c
+            if drop.any():
+                m = m & ~drop
+                changed = True
+        if not changed:
+            return m[1:-1, 1:-1]
+
+
+def find_outlines(image: np.ndarray, rows: int, cols: int) -> Outlines | None:
+    """Thin dark lines (ink outlines, hatching), as in a cartoon or illustration.
+
+    Done at the picture's own resolution, as pixel-art converters do: a pixel is part of
+    a line when it is much darker than what a *closing* (a morphological filter that
+    paints over dark features thinner than a stitch and a half) leaves there. Each stitch
+    then knows how much line passes through it; the stitches along the middle of each line
+    show it (local peaks, with ``thin`` filling any gaps), so a line becomes about one
+    stitch wide whatever its width in the picture, and small lettering stays legible.
+    The line pixels are painted over with the colours around them, so the areas between
+    lines get their own colour, not a blend with the ink. None when there are no lines.
+    """
+    from scipy import ndimage as ndi
+
+    lab = linear_to_oklab(srgb_to_linear(image.astype(np.float64) / 255.0))
+    L = lab[..., 0]
+    px = image.shape[1] / cols
+    size = max(3, int(round(px * 1.5)) | 1)
+    mask = (ndi.grey_closing(L, size=(size, size)) - L > LINE_CONTRAST) & (L < LINE_MAX_L)
+    if mask.mean() < 0.002:
+        return None
+    # paint over the soft edge of each line too, or it leaves a grey halo that wins a yarn
+    grown = ndi.binary_dilation(mask, iterations=int(px // 4)) if px >= 4 else mask
+    keep = (~grown).astype(float)
+    sigma = max(1.5, px / 2)
+    num = np.stack([ndi.gaussian_filter(lab[..., i] * keep, sigma) for i in range(3)], axis=-1)
+    den = ndi.gaussian_filter(keep, sigma)[..., None]
+    filled = np.where(keep[..., None] > 0, lab, num / np.maximum(den, 1e-6))
+    fill = np.rint(linear_to_srgb(oklab_to_linear(filled)) * 255).astype(np.uint8)
+    cover = _box(mask.astype(float)[..., None], rows, cols)[..., 0]
+    # the middle of each line (local peaks of cover across it), plus a thinned copy that
+    # bridges the gaps peaks leave where a line runs exactly between two stitches
+    band = cover >= LINE_COVER
+    stitches = (band & (cover >= LINE_PEAK * ndi.maximum_filter(cover, size=3))) | thin(band)
+    if not stitches.any():
+        return None
+    return Outlines(cover, stitches, np.median(lab[mask], axis=0), fill)
+
+
 def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, width_cm: float | None = None,
                rows: int | None = None, height_cm: float | None = None, n_colors: int | None = 6,
                yarns: list[Yarn] | None = None, min_patch: int = 2, min_run: int = 1,
@@ -517,13 +602,37 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
                style: "str | PictureStyle | None" = None, smooth_edges: bool = False,
                seed: int = 0) -> Chart:
     nr, nc = grid_size(image.shape, gauge, cols=cols, width_cm=width_cm, rows=rows, height_cm=height_cm)
+    st = picture_style(style)
     target = cell_average_lab(image, nr, nc)
-    fine = fine_lab(image, nr, nc)
-    spread = cell_spread(image, nr, nc, fine=fine)
-    grid, colours = reduce_colors(target, n_colors, yarns, seed=seed, spread=spread, fine=fine,
-                                  style=style)
-    pal_lab = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
-    grid = cleanup(grid, pal_lab, target, min_patch=min_patch, min_run=min_run)
+    k = (len(yarns) if not n_colors or n_colors >= len(yarns) else n_colors) if yarns else n_colors
+    lines = find_outlines(image, nr, nc) if st.outlines and k and k >= 3 else None
+    source = image if lines is None else lines.fill
+    fill_target = target if lines is None else cell_average_lab(source, nr, nc)
+    fine = fine_lab(source, nr, nc)
+    spread = cell_spread(source, nr, nc, fine=fine)
+    if lines is None:
+        grid, colours = reduce_colors(fill_target, n_colors, yarns, seed=seed, spread=spread, fine=fine, style=st)
+        pal_lab = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
+    else:
+        # one yarn for the outlines, the rest for the areas between them
+        _, colours = reduce_colors(fill_target, k - 1, yarns, seed=seed, spread=spread, fine=fine, style=st)
+        line_colour = _line_colour(lines.lab, yarns, colours)
+        close = _close_to(line_colour, colours, st)
+        if close is not None:
+            # the areas already need a colour like the ink (solid black parts): use the whole
+            # palette for them and draw the lines in that colour, instead of two near-blacks
+            _, colours = reduce_colors(fill_target, k, yarns, seed=seed, spread=spread, fine=fine, style=st)
+            line_idx = _close_to(line_colour, colours, st, any_distance=True)
+        elif line_colour in colours:
+            line_idx = colours.index(line_colour)
+        else:
+            colours = colours + [line_colour]
+            line_idx = len(colours) - 1
+        pal_lab = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
+        grid = assign_cells(fine, pal_lab, nr, nc)  # solid dark areas may still use the outline yarn
+    grid = cleanup(grid, pal_lab, fill_target, min_patch=min_patch, min_run=min_run)
+    if lines is not None:
+        grid[lines.stitches] = line_idx  # after cleanup: a diagonal line is a row of lone stitches
     # Row limits are hard rules (they decide whether the piece can be made comfortably),
     # so they run last and win over the softer patch cleanup.
     if max_colors_per_row:
@@ -548,6 +657,24 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
         chart.edge_offsets = edge_offsets(chart.grid, lab, sub)
         chart.edge_error = (sub_row_error(chart.grid, lab, sub), sub_row_error(chart.grid, lab, sub, chart.edge_offsets))
     return chart
+
+
+def _close_to(colour: tuple, colours: list, st: PictureStyle, any_distance: bool = False) -> int | None:
+    """Index of the colour in ``colours`` nearest to ``colour`` if it looks alike (or any)."""
+    lab = rgb8_to_oklab(np.array(colour[0]))[None]
+    pal = np.array([rgb8_to_oklab(np.array(rgb)) for rgb, _ in colours])
+    d = _salience_distance(lab, pal, st.chroma_weight)[0]
+    i = int(d.argmin())
+    return i if any_distance or d[i] < NEIGHBOURHOOD else None
+
+
+def _line_colour(lab: np.ndarray, yarns: list[Yarn] | None, chosen: list) -> tuple:
+    if not yarns:
+        rgb = tuple(int(v) for v in oklab_to_rgb8(lab))
+        return rgb, to_hex(rgb)
+    ylab = np.array([rgb8_to_oklab(np.array(y.rgb)) for y in yarns])
+    y = yarns[int(np.linalg.norm(ylab - lab, axis=1).argmin())]
+    return y.rgb, y.name
 
 
 # ------------------------------------------------------------------ row limits (tapestry, graphgan)

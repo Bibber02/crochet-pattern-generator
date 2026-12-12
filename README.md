@@ -236,6 +236,13 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   a dark grey whose nearest yarn may be a red that is nowhere there. In drawing style a
   stitch only takes a colour that is nearest for at least a quarter of its part of the
   picture; among those its average decides (`chart2d.assign_cells`)
+- **Outlines one stitch wide.** In drawing style dark ink lines are found at the
+  picture's own resolution (a morphological closing paints over features thinner than
+  a stitch and a half; what got lighter is line), drawn along their middle as a line
+  about one stitch wide in one yarn, and painted over before the other colours are
+  chosen, so they neither vanish nor turn the areas next to them muddy
+  (`chart2d.find_outlines`, `chart2d.thin`). Tried and not kept: edge-preserving
+  (bilateral) smoothing before reducing colours, which changed little
 - **Two picture styles**, `--style drawing` (default; the two points above) and
   `--style photo` (colours follow the shading, each stitch takes its average colour)
 - **Smooth edges** for graphgan, `--smooth-edges`: rows of hdc where some stitches along
