@@ -229,12 +229,13 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
 - **Small distinct colours are kept.** Plain k-means minimises squared error per stitch,
   so a big shaded sky gets three blues while a small red cape disappears into a muddy
   brown. Colours are now chosen from many small clusters, each weighed by the square root
-  of its area and by how *different* it is (hue counts double; near-blacks count as one,
+  of its area and by how *different* it is (hue counts 1.5 times; near-blacks count as one,
   using OKLab lightness with a toe). The same scoring picks from your own yarn list
   (`chart2d.salient_palette`)
-- **Outlines stay crisp.** A stitch half on a black outline and half on white takes the
-  colour covering most of it, not the nearest colour to the grey average (which may be
-  a red that is nowhere there) (`chart2d.assign_cells`)
+- **No invented outline colours.** A stitch half black outline and half grey averages to
+  a dark grey whose nearest yarn may be a red that is nowhere there. In drawing style a
+  stitch only takes a colour that is nearest for at least a quarter of its part of the
+  picture; among those its average decides (`chart2d.assign_cells`)
 - **Two picture styles**, `--style drawing` (default; the two points above) and
   `--style photo` (colours follow the shading, each stitch takes its average colour)
 - **Smooth edges** for graphgan, `--smooth-edges`: rows of hdc where some stitches along

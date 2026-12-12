@@ -207,26 +207,31 @@ def cell_spread(rgb8: np.ndarray, rows: int, cols: int, sub: int = 4, fine: np.n
 
 
 # Beyond about this OKLab distance a colour is simply "wrong" for a part of a stitch:
-# being further wrong does not make it look worse. Used so a mixed cell takes the colour
-# that matches most of it, instead of an in-between colour that matches none of it.
+# being further wrong does not make it look worse (used by edges2d).
 MISMATCH = 0.08
+# A colour must be nearest for at least this share of a cell's parts to be used there.
+PRESENT = 0.25
 
 
-def assign_cells(fine: np.ndarray, palette_lab: np.ndarray, rows: int, cols: int) -> np.ndarray:
-    """Chart cell -> palette index, judged on the cell's parts rather than its average.
+def assign_cells(fine: np.ndarray, palette_lab: np.ndarray, rows: int, cols: int,
+                 present: float = PRESENT) -> np.ndarray:
+    """Chart cell -> palette index: the colour nearest the cell's average, chosen only among
+    colours that are really in the cell.
 
-    A cell half black outline and half white horse averages to grey; the nearest
-    yarn to grey may be a red or a skin tone that is nowhere in that part of the
-    picture. Scoring each colour by how well it matches every part of the cell,
-    with errors capped at ``MISMATCH``, picks the colour that covers most of the cell
-    (black or white), and is the same as the nearest colour for an even cell.
+    A cell half black outline and half grey armour averages to a dark grey whose
+    nearest yarn may be a red that is nowhere in that part of the picture; on a whole
+    drawing that spreads red over every outline. Here each part of the cell votes for
+    its nearest colour, and only colours with at least ``present`` of the votes may be
+    chosen (the most-voted one always may). Among those the cell's average decides, so a
+    thin line stays thin and soft shading keeps its in-between tones.
     """
-    cost = np.empty((len(palette_lab), rows, cols))
-    for i, c in enumerate(palette_lab):
-        d = np.linalg.norm(fine - c, axis=-1)
-        rho = d / (1.0 + d / MISMATCH)  # ~d for small errors, levels off at MISMATCH
-        cost[i] = _box(rho[..., None], rows, cols)[..., 0]
-    return cost.argmin(axis=0)
+    near = np.linalg.norm(fine[..., None, :] - palette_lab, axis=-1).argmin(-1)
+    votes = np.stack([_box((near == i).astype(float)[..., None], rows, cols)[..., 0]
+                      for i in range(len(palette_lab))])  # (colours, rows, cols)
+    mean = _box(fine, rows, cols)
+    d = np.linalg.norm(mean[None] - palette_lab[:, None, None, :], axis=-1)
+    allowed = (votes >= present) | (votes == votes.max(axis=0, keepdims=True))
+    return np.where(allowed, d, np.inf).argmin(axis=0)
 
 
 @dataclass(frozen=True)
@@ -235,8 +240,9 @@ class PictureStyle:
 
     ``drawing`` (cartoons, illustrations, logos, tarot cards): flat areas and outlines.
     Every clearly different colour gets a yarn even if it covers little of the picture,
-    hue differences count double, and a stitch on an outline takes the colour that
-    covers most of it, so outlines stay crisp instead of turning into in-between colours.
+    hue differences count 1.5 times, and a stitch only takes a colour that is really in
+    its part of the picture, so outlines do not turn into a third colour (a red outline
+    where black meets grey).
 
     ``photo`` (photographs, paintings): smooth shading. Colours follow how much of the
     picture they cover a little more, hue and lightness count the same (shading levels
@@ -251,7 +257,7 @@ class PictureStyle:
 
 
 STYLES = {
-    "drawing": PictureStyle("drawing", 0.5, 2.0, True),
+    "drawing": PictureStyle("drawing", 0.5, 1.5, True),
     "photo": PictureStyle("photo", 0.75, 1.0, False),
 }
 DEFAULT_STYLE = "drawing"
@@ -309,7 +315,7 @@ SALIENT_SHARE = 0.004
 NEIGHBOURHOOD = 0.06
 # Saturated colours catch the eye: a colour 0.1 OKLab chroma (a clear red, orange or blue)
 # away from grey counts this much extra, on top of its area.
-VIVID = 1.0
+VIVID = 0.5
 
 
 def _toe(L: np.ndarray) -> np.ndarray:
