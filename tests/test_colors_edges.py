@@ -222,7 +222,26 @@ def test_no_outlines_in_flat_colour_or_photo_style():
     flat[:, 100:] = (40, 60, 160)
     assert find_outlines(flat, 20, 20) is None
     photo = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3, style="photo")
-    assert len(photo.palette) == 3
+    assert len(photo.palette) <= 3  # no outline yarn: a hairline is only a blend in photo style
+
+
+def test_at_most_n_colours_never_adds_look_alikes():
+    """A flat cartoon with 4 colours and anti-aliased edges, asked for up to 12: the chart
+    uses each real colour once, not near-duplicates or edge blends, and areas stay clean."""
+    im = Image.new("RGB", (800, 800), (120, 190, 230))
+    d = ImageDraw.Draw(im)
+    d.ellipse([100, 100, 700, 700], fill=(250, 245, 232), outline=(5, 5, 5), width=12)
+    d.rectangle([300, 300, 500, 500], fill=(220, 40, 40), outline=(5, 5, 5), width=12)
+    big = im.resize((1600, 1600), Image.Resampling.NEAREST).resize((800, 800), Image.Resampling.LANCZOS)
+    img = np.asarray(big)
+    chart = make_chart(img, Gauge(16, 16), cols=80, n_colors=12)
+    assert len(chart.palette) == 4, [p.hex for p in chart.palette]
+    lab = np.array([rgb8_to_oklab(np.array(p.rgb)) for p in chart.palette])
+    gaps = np.linalg.norm(lab[:, None] - lab[None], axis=-1) + np.eye(len(lab))
+    assert gaps.min() > 0.05
+    # inside the circle, away from the square, everything is the cream
+    cream = int(np.argmax([sum(p.rgb) for p in chart.palette]))
+    assert (chart.grid[14:24, 30:50] == cream).all()
 
 
 def test_outline_uses_the_nearest_yarn():
