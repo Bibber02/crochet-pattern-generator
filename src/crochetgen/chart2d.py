@@ -314,6 +314,11 @@ def reduce_colors(lab: np.ndarray, n_colors: int | None, yarns: list[Yarn] | Non
 # right (an eye, a cape, a logo) and is weighed by how *distinct* it is, not only by its size.
 # Smaller specks (noise, stray pixels) count only by their size.
 SALIENT_SHARE = 0.004
+# Two chosen colours are at least this far apart (salience distance; about 5 delta E):
+# closer than that they read as the same colour, in yarn as on screen.
+MIN_SEPARATION = 0.05
+# A free colour must cover at least this share of the picture's even (unmixed) stitches.
+MIN_SHARE = 0.002
 # Clusters closer than this (in the salience distance) count as one area when weighing them.
 NEIGHBOURHOOD = 0.06
 # Saturated colours catch the eye: a colour 0.1 OKLab chroma (a clear red, orange or blue)
@@ -387,7 +392,14 @@ def salient_palette(points: np.ndarray, weights: np.ndarray, k: int, *,
     importance *= 1.0 + VIVID * np.hypot(centres[:, 1], centres[:, 2]) / 0.1
     pool = centres if candidates is None else np.asarray(candidates, dtype=np.float64)
     dist = _salience_distance(centres, pool, st.chroma_weight)  # clusters x pool
-    chosen = _best_subset(dist * importance[:, None], min(k, len(pool)))
+    # "at most k": never two colours that look the same (a yarn shop would sell them as one),
+    # and in a free palette no colour made only of a sliver of the picture (anti-aliased edges)
+    pool_gap = _salience_distance(pool, pool, st.chroma_weight)
+    too_close = (pool_gap < MIN_SEPARATION) & ~np.eye(len(pool), dtype=bool)
+    banned = share < MIN_SHARE if candidates is None else None
+    if banned is not None and banned.all():
+        banned = None
+    chosen = _best_subset(dist * importance[:, None], min(k, len(pool)), too_close, banned)
     if candidates is not None:
         return pool[chosen], chosen
     # Refine each chosen colour to the mean of the picture's colours in the clusters it
@@ -403,29 +415,42 @@ def salient_palette(points: np.ndarray, weights: np.ndarray, k: int, *,
     return out, chosen
 
 
-def _best_subset(dist: np.ndarray, k: int) -> list[int]:
-    """Choose k columns (yarns) minimising the sum over rows of the smallest chosen cost:
-    greedy build, then swap until no gain. ``dist`` is rows x yarns, any non-negative cost."""
+def _best_subset(dist: np.ndarray, k: int, too_close: np.ndarray | None = None,
+                 banned: np.ndarray | None = None) -> list[int]:
+    """Choose up to k columns (yarns) minimising the sum over rows of the smallest chosen cost:
+    greedy build, then swap until no gain. ``dist`` is rows x yarns, any non-negative cost.
+
+    ``too_close`` (yarns x yarns, bool): pairs that may not both be chosen (colours that look
+    the same); ``banned`` (yarns, bool): never chosen. Fewer than k are returned when no
+    allowed yarn is left."""
     n_yarns = dist.shape[1]
-    if k >= n_yarns:
+    if k >= n_yarns and too_close is None and banned is None:
         return list(range(n_yarns))
+
+    def allowed(j, others):
+        if banned is not None and banned[j]:
+            return False
+        return too_close is None or not too_close[j, others].any()
+
     chosen: list[int] = []
-    for _ in range(k):
+    for _ in range(min(k, n_yarns)):
         best_j, best_cost = -1, np.inf
         for j in range(n_yarns):
-            if j in chosen:
+            if j in chosen or not allowed(j, chosen):
                 continue
             cost = dist[:, chosen + [j]].min(axis=1).sum()
             if cost < best_cost:
                 best_j, best_cost = j, cost
+        if best_j < 0:
+            break
         chosen.append(best_j)
     improved = True
     cur = dist[:, chosen].min(axis=1).sum()
     while improved:
         improved = False
-        for a in range(k):
+        for a in range(len(chosen)):
             for j in range(n_yarns):
-                if j in chosen:
+                if j in chosen or not allowed(j, chosen[:a] + chosen[a + 1:]):
                     continue
                 trial = chosen[:a] + [j] + chosen[a + 1:]
                 cost = dist[:, trial].min(axis=1).sum()
@@ -517,12 +542,14 @@ def _merge_short_runs(g, palette_lab, target_lab, min_run) -> bool:
 
 # An outline pixel is this much darker (OKLab lightness) than the area around it ...
 LINE_CONTRAST = 0.12
-# ... and darker than this. Colour areas lighter than mid grey are never lines.
-LINE_MAX_L = 0.45
+# ... and darker than this (ink, not a dark red or blue area).
+LINE_MAX_L = 0.35
 # A stitch shows the outline when the line covers at least this share of it ...
 LINE_COVER = 0.12
 # ... and at least this share of the most-covered stitch next to it (keeps lines one wide).
 LINE_PEAK = 0.6
+# Only line art: the outlines must make up at least this share of the stitches.
+LINE_MIN_SHARE = 0.01
 
 
 @dataclass
@@ -573,25 +600,30 @@ def find_outlines(image: np.ndarray, rows: int, cols: int) -> Outlines | None:
     lab = linear_to_oklab(srgb_to_linear(image.astype(np.float64) / 255.0))
     L = lab[..., 0]
     px = image.shape[1] / cols
-    size = max(3, int(round(px * 1.5)) | 1)
-    mask = (ndi.grey_closing(L, size=(size, size)) - L > LINE_CONTRAST) & (L < LINE_MAX_L)
+    size = max(3, int(round(px * 3)) | 1)  # lines up to three stitches wide
+    darker = ndi.grey_closing(L, size=(size, size)) - L
+    mask = (darker > LINE_CONTRAST) & (L < LINE_MAX_L)
     if mask.mean() < 0.002:
         return None
-    # paint over the soft edge of each line too, or it leaves a grey halo that wins a yarn
-    grown = ndi.binary_dilation(mask, iterations=int(px // 4)) if px >= 4 else mask
-    keep = (~grown).astype(float)
-    sigma = max(1.5, px / 2)
-    num = np.stack([ndi.gaussian_filter(lab[..., i] * keep, sigma) for i in range(3)], axis=-1)
-    den = ndi.gaussian_filter(keep, sigma)[..., None]
-    filled = np.where(keep[..., None] > 0, lab, num / np.maximum(den, 1e-6))
+    # Paint over the line and its soft (anti-aliased) edge: the pixels next to it that are
+    # still a little darker than their surroundings, grown from the line only so dark
+    # areas stay. Each painted pixel takes the colour of the nearest pixel left, so the
+    # areas on either side meet in the middle of the line with no blended seam.
+    halo = darker > LINE_CONTRAST / 4
+    grown = ndi.binary_dilation(mask, iterations=max(1, int(px // 2)), mask=halo) | mask
+    grown = ndi.binary_dilation(grown) if px >= 4 else grown
+    if grown.all():
+        return None
+    _, (iy, ix) = ndi.distance_transform_edt(grown, return_indices=True)
+    filled = lab[iy, ix]
     fill = np.rint(linear_to_srgb(oklab_to_linear(filled)) * 255).astype(np.uint8)
     cover = _box(mask.astype(float)[..., None], rows, cols)[..., 0]
     # the middle of each line (local peaks of cover across it), plus a thinned copy that
     # bridges the gaps peaks leave where a line runs exactly between two stitches
     band = cover >= LINE_COVER
     stitches = (band & (cover >= LINE_PEAK * ndi.maximum_filter(cover, size=3))) | thin(band)
-    if not stitches.any():
-        return None
+    if stitches.mean() < LINE_MIN_SHARE:
+        return None  # a few dark specks are not line art: leave them to the colours
     return Outlines(cover, stitches, np.median(lab[mask], axis=0), fill)
 
 
