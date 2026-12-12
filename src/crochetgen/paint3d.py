@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .chart2d import Yarn
-from .color import delta_e, kmeans, oklab_to_rgb8, rgb8_to_oklab, to_hex
+from .color import color_name, delta_e, kmeans, oklab_to_rgb8, rgb8_to_oklab, to_hex
 from .compress import compress
 from .mesh3d import Surface, closest_points
 from .pattern import Op, Pattern, Row, RowKind
@@ -134,9 +134,11 @@ def choose_palette(rgb: np.ndarray, n_colors: int | None = None, yarns: list[Yar
         ylab = rgb8_to_oklab(np.array([y.rgb for y in yarns], float))
         d = np.linalg.norm(lab[:, None] - ylab[None], axis=2)
         lab_idx = np.argmin(d, axis=1)
-        used, counts = np.unique(lab_idx, return_counts=True)
-        if n_colors and len(used) > n_colors:  # keep the most used, re-assign the rest
-            keep = used[np.argsort(-counts)[:n_colors]]
+        used = np.unique(lab_idx)
+        if n_colors and len(used) > n_colors:  # the n yarns that match all the stitches best
+            from .chart2d import _best_subset
+
+            keep = np.array(_best_subset(d ** 2, n_colors))
             lab_idx = keep[np.argmin(d[:, keep], axis=1)]
             used = np.unique(lab_idx)
         order = sorted(used, key=lambda i: -(lab_idx == i).sum())
@@ -158,7 +160,8 @@ def choose_palette(rgb: np.ndarray, n_colors: int | None = None, yarns: list[Yar
     remap = {int(o): j for j, o in enumerate(order)}
     labels = np.array([remap[int(i)] for i in labels])
     rgb_c = oklab_to_rgb8(np.asarray(centres)[order])
-    return Palette([chr(65 + j) for j in range(len(order))], rgb_c, ["" for _ in order]), labels
+    names = [f"{color_name(c)} ({to_hex(c)})" for c in rgb_c]
+    return Palette([chr(65 + j) for j in range(len(order))], rgb_c, names), labels
 
 
 def clean_rounds(labels: list[np.ndarray], min_run: int = 2) -> list[np.ndarray]:

@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from .color import delta_e, kmeans, oklab_to_rgb8, parse_hex, rgb8_to_oklab, linear_to_oklab, srgb_to_linear, to_hex
+from .color import color_name, delta_e, kmeans, oklab_to_rgb8, parse_hex, rgb8_to_oklab, linear_to_oklab, srgb_to_linear, to_hex
 
 
 @dataclass(frozen=True)
@@ -211,7 +211,8 @@ def reduce_colors(lab: np.ndarray, n_colors: int | None, yarns: list[Yarn] | Non
         uw = np.bincount(inv, weights=w, minlength=len(uniq))
         centres, _ = kmeans(uniq, n_colors, weights=uw, seed=seed)
         labels = ((flat[:, None, :] - centres[None]) ** 2).sum(-1).argmin(axis=1)
-        colours = [(tuple(int(v) for v in oklab_to_rgb8(c)), to_hex(oklab_to_rgb8(c))) for c in centres]
+        colours = [(tuple(int(v) for v in oklab_to_rgb8(c)),
+                    f"{color_name(oklab_to_rgb8(c))} ({to_hex(oklab_to_rgb8(c))})") for c in centres]
     grid = labels.reshape(lab.shape[:2])
     return _drop_unused(grid, colours)
 
