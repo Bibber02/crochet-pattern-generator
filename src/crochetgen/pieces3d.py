@@ -166,6 +166,44 @@ def part_end(t: GeoTarget, gauge: Gauge, need_split: bool = True) -> float | Non
     return float(lv[i_cut])
 
 
+def find_neck(surf: Surface, gauge: Gauge, *, narrow: float = 0.85, head: float = 0.6):
+    """A head on a body. From one of the tips, the rounds grow to the widest part of the head,
+    narrow (to less than ``narrow`` of that) at the neck, then grow again into a body that is
+    clearly wider than the neck; the head is at least ``head`` times as wide as the body, so the
+    top of a bowling pin is not taken for a head. Returns (GeoTarget from the tip, distance
+    from the tip to the narrowest point of the neck) or None."""
+    best = None
+    for v in tips(surf, 0.2 * gauge.stitch_h_cm)[:8]:
+        t = GeoTarget(surf, v, gauge)
+        if t.branches:
+            continue
+        w = max(1, int(round(gauge.stitch_h_cm / (t.fine[1] - t.fine[0]))))
+        L = np.convolve(np.r_[[t.lengths[0]] * w, t.lengths, [t.lengths[-1]] * w], np.ones(2 * w + 1) / (2 * w + 1),
+                        mode="valid")
+        n = len(L)
+        peaks = [i for i in range(2 * w, n // 2) if L[i] >= L[max(0, i - 2 * w):i + 2 * w + 1].max()]
+        if not peaks:
+            continue
+        i_head = peaks[0]  # the first widest point: the head
+        after = np.nonzero(L[i_head:] > L[i_head])[0]
+        if len(after) == 0:
+            continue
+        i_up = i_head + int(after[0])
+        if i_up - i_head < 2:
+            continue
+        i_neck = i_head + int(np.argmin(L[i_head:i_up]))
+        neck, widest_head, widest_body = L[i_neck], L[i_head], L[i_neck:].max()
+        if neck > narrow * widest_head or widest_body < 1.15 * neck or widest_head < head * widest_body:
+            continue
+        lv = float(t.fine[i_neck])
+        area = float(surf.face_areas[(t.phi[surf.F] < lv).all(axis=1)].sum())
+        if area > 0.45 * surf.area or neck < 6 * gauge.stitch_w_cm or lv < 2 * gauge.stitch_h_cm:
+            continue
+        if best is None or neck / widest_head < best[2]:
+            best = (t, lv, neck / widest_head)
+    return None if best is None else best[:2]
+
+
 # ------------------------------------------------------------------ cutting
 
 def _snap(phi: np.ndarray, level: float, surf: Surface, frac: float = 0.2) -> np.ndarray:
@@ -341,9 +379,14 @@ def needs_split(surf: Surface, gauge: Gauge, extra: list[int] = ()) -> bool:
     return True
 
 
-def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3) -> Split:
+def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, limbs=()) -> Split:
     """Cut off every part that sticks out and makes the rounds split (arms, legs, ears, a head),
-    smallest first, until the rest is one piece."""
+    smallest first, until the rest is one piece.
+
+    ``limbs``: parts already found another way (``prepare3d.limb_parts``), as (tip point,
+    distance from the tip to where it meets the rest): these are cut off first, each where it
+    meets the rest, even when the rounds would not split there (legs close together, a tail
+    along the body)."""
     say = log or (lambda *_: None)
     if genus(surf) > 0:
         raise ValueError("the model has a hole through it (like a ring or a handle): amigurumi pieces are "
@@ -356,8 +399,36 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3) -
     small: list[np.ndarray] = []
     h, w = gauge.stitch_h_cm, gauge.stitch_w_cm
 
-    def big_enough(t: GeoTarget, lv: float) -> bool:
-        return lv >= 2 * h and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w
+    def big_enough(t: GeoTarget, lv: float, slack: float = 1.0) -> bool:
+        return lv >= 2 * h and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w * slack
+
+    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray) -> None:
+        nonlocal rest
+        (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, t.phi, lv)
+        loop_pts = Vr[lr].copy()
+        Vp, Fp, cap_p = cap(Vp, Fp, lp, detail)
+        Vr, Fr, _ = cap(Vr, Fr, lr, detail)
+        tip_new = int(np.argmin(np.linalg.norm(Vp - tip_pt, axis=1)))
+        pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p))
+        joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv))
+        say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
+        rest = Surface(Vr, Fr, paint=surf.paint)
+
+    for tip_pt, lv in limbs:  # smallest first
+        v = int(np.argmin(np.linalg.norm(rest.V - tip_pt, axis=1)))
+        t = GeoTarget(rest, v, gauge)
+        if t.branches and t.fine[int(np.argmax(t.n_loops > 1))] < lv:
+            continue  # it splits before it meets the body (two parts grown together): see below
+        # (prepare3d made thin parts about 6 stitches around already: allow for measuring)
+        if not big_enough(t, lv, slack=0.85):
+            small.append(rest.V[v].copy())
+            continue
+        cut(t, lv, rest.V[v].copy())
+    if len(pieces) >= 2:  # an animal or a doll: its head is made on its own too, cut at the neck
+        neck = find_neck(rest, gauge)
+        if neck is not None:
+            t, lv = neck
+            cut(t, lv, rest.V[t.seed].copy())
 
     for _ in range(max_rounds):
         # the parts, judged on the model as it is now: every one whose rounds split further on
@@ -385,15 +456,7 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3) -
             lv = part_end(t, gauge, need_split=False)
             if lv is None or not big_enough(t, lv):
                 continue
-            (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, t.phi, lv)
-            loop_pts = Vr[lr].copy()
-            Vp, Fp, cap_p = cap(Vp, Fp, lp, detail)
-            Vr, Fr, _ = cap(Vr, Fr, lr, detail)
-            tip_new = int(np.argmin(np.linalg.norm(Vp - tip_pt, axis=1)))
-            pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p))
-            joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv))
-            say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
-            rest = Surface(Vr, Fr, paint=surf.paint)
+            cut(t, lv, tip_pt)
             cut_any = True
         if not cut_any or not needs_split(rest, gauge):
             break
@@ -426,25 +489,58 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3) -
 
 
 def _label(pieces: list[Piece], joins: list[Join]) -> None:
-    """Name pieces by where they are: the largest is the body, the others by where they sit
-    on it (the model file's axes: z up, x to the right, y to the back)."""
+    """Name pieces as a crocheter would: the largest is the body; a part reaching down to the
+    floor is a leg, one at the back a tail, a small one on top an ear, a large one on top the
+    head; with where it sits (the model's axes: z up, x to the right, y to the back)."""
     areas = [p.surf.area for p in pieces]
     main = int(np.argmax(areas))
     V0 = pieces[main].surf.V
     c0 = 0.5 * (V0.min(axis=0) + V0.max(axis=0))
     half = np.maximum(0.5 * np.ptp(V0, axis=0), 1e-9)
+    allV = np.vstack([p.surf.V for p in pieces])
+    z_lo, height = float(allV[:, 2].min()), float(np.ptp(allV[:, 2])) or 1.0
     pieces[main].label = "body"
+    info = {}
     for i, p in enumerate(pieces):
         if i == main:
             continue
         j = next((j for j in joins if j.child == i), None)
         where = j.loop.mean(axis=0) if j is not None else p.surf.V.mean(axis=0)
-        d = (where - c0) / half
-        words = []
-        if abs(d[2]) > 0.5:
-            words.append("top" if d[2] > 0 else "bottom")
-        if abs(d[0]) > 0.5:
-            words.append("right" if d[0] > 0 else "left")
-        if abs(d[1]) > 0.6 and len(words) < 2:
-            words.append("back" if d[1] > 0 else "front")
-        p.label = "part (" + ", ".join(words or ["side"]) + ")"
+        tip = p.surf.V[p.tip] if p.tip is not None else p.surf.V.mean(axis=0)
+        info[i] = (where, (where - c0) / half, tip)
+    legs = [i for i, (w, d, tip) in info.items()
+            if (tip[2] - z_lo) / height < 0.15 and tip[2] < w[2] and not _is_tail(w, d, tip)]
+    leg_y = float(np.mean([info[i][0][1] for i in legs])) if legs else c0[1]
+    leg_x = float(np.mean([info[i][0][0] for i in legs])) if legs else c0[0]
+    for i, (where, d, tip) in info.items():
+        p = pieces[i]
+        sides = []
+        if i in legs:
+            kind = "leg"
+            if len(legs) > 2:
+                sides.append("back" if where[1] > leg_y else "front")
+            if len(legs) > 1:
+                sides.append("right" if where[0] > leg_x else "left")
+        elif _is_tail(where, d, tip):
+            kind = "tail"
+        elif d[2] > 0.3 and p.surf.area > 0.25 * areas[main]:
+            kind = "head"
+        elif d[2] > 0.3 and p.surf.area < 0.1 * areas[main]:
+            kind = "ear"
+            if abs(d[0]) > 0.15:
+                sides.append("right" if d[0] > 0 else "left")
+        else:
+            kind = "part"
+            if abs(d[2]) > 0.5:
+                sides.append("top" if d[2] > 0 else "bottom")
+            if abs(d[0]) > 0.5:
+                sides.append("right" if d[0] > 0 else "left")
+            if abs(d[1]) > 0.6 and len(sides) < 2:
+                sides.append("back" if d[1] > 0 else "front")
+            sides = sides or ["side"]
+        p.label = kind + (f" ({', '.join(sides)})" if sides else "")
+
+
+def _is_tail(where, d, tip) -> bool:
+    """Joined at the back end of the body, reaching further back."""
+    return d[1] > 0.55 and tip[1] > where[1] and d[2] > -0.6

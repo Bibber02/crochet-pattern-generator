@@ -22,6 +22,8 @@ TECHNIQUES = {
 STYLES = {"Drawing, cartoon or logo": "drawing", "Photo or painting": "photo"}
 EFFORTS = {"Fast (about a minute)": "quick", "Normal (a few minutes)": "normal",
            "Best (can take much longer)": "thorough"}
+PREPARE = {"Smooth away tiny details (recommended)": "some", "Keep every detail": "none",
+           "Smooth strongly (main shapes only)": "strong", "Off: use the model exactly as it is": "off"}
 SHAPES = {"Ball": "sphere", "Egg": "egg", "Oval (ellipsoid)": "ellipsoid", "Cone": "cone", "Cylinder": "cylinder"}
 MODEL_FILES = "3D models (*.stl *.obj *.ply *.glb *.gltf *.off)"
 PICTURE_FILES = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp)"
@@ -72,6 +74,7 @@ class Settings3D:
     hand: str = "right"
     yarn: object = None  # yarn.YarnSetup
     my_colors: list[tuple[str, str]] | None = None
+    prepare: str = "off"  # model files: rebuild for crochet first ("none", "some", "strong") or "off"
 
 
 @dataclass
@@ -144,13 +147,35 @@ STOPPED_NOTE = ("Stopped early when you asked: this is the closest pattern found
                 "Let it run to the end for a closer match.")
 
 
+def _gauge_3d(s: Settings3D):
+    from ..make3d import DEFAULT_AMI_GAUGE, gauge_for
+
+    return gauge_for(s.yarn, _gauge(s.gauge, None if s.yarn is not None else DEFAULT_AMI_GAUGE), s.height_cm)
+
+
+def prepare_3d(s: Settings3D, log=None):
+    """The model rebuilt for crochet and cut into pieces (``prepare3d.Prepared``), for the person
+    to look at before the pattern is made. Takes seconds."""
+    from ..prepare3d import find_pieces, prepare
+
+    say = log or (lambda *_: None)
+    gauge = _gauge_3d(s)
+    say("Reading the model and rebuilding it for crochet")
+    P = prepare(s.model, gauge, height_cm=s.height_cm, smooth=s.prepare if s.prepare != "off" else "none",
+                log=lambda m: say(_friendly(m)))
+    find_pieces(P, gauge, log=lambda m: say(_friendly(m)))
+    say("Done: check the pieces")
+    return P
+
+
 def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None = None,
-           watch=None) -> Outcome:
-    """``watch``: a ``live.Watch`` to follow the search (closest shape so far, Stop)."""
+           watch=None, prepared=None) -> Outcome:
+    """``watch``: a ``live.Watch`` to follow the search (closest shape so far, Stop).
+    ``prepared``: the model as ``prepare_3d`` made it (and the person approved)."""
     from contextlib import nullcontext
 
     with watch if watch is not None else nullcontext():
-        out = _run_3d(s, folder, log, jobs)
+        out = _run_3d(s, folder, log, jobs, prepared)
     if watch is not None and watch.was_stopped:
         out.stopped_early = True
         out.report = STOPPED_NOTE + "\n\n" + out.report
@@ -159,7 +184,7 @@ def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None
     return out
 
 
-def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None) -> Outcome:
+def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=None) -> Outcome:
     from ..make3d import DEFAULT_AMI_GAUGE, make_3d
     from ..stitches import Terms
 
@@ -170,8 +195,9 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None) -> Outcom
     kw = dict(gauge=gauge, yarn_setup=s.yarn, terms=Terms(s.terms), hand=s.hand, effort=s.effort,
               log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder)
     if s.model:
+        prep = prepared if prepared is not None else (None if s.prepare == "off" else s.prepare)
         res = make_3d(mesh=s.model, height_cm=s.height_cm, colors=s.colors, yarns=_yarns(s.yarns_file, s.my_colors),
-                      name=Path(s.model).stem, **kw)
+                      name=Path(s.model).stem, prepare=prep, **kw)
     else:
         res = make_3d(shape=s.shape, height_cm=s.height_cm, width_cm=s.width_cm,
                       name=next((k for k, v in SHAPES.items() if v == s.shape), s.shape), **kw)
@@ -192,6 +218,10 @@ def _friendly(msg: str) -> str:
         return "Making " + m.split(":")[0]
     if m.startswith("checking a second way"):
         return "Checking another way of planning the rounds"
+    if m.startswith("rebuilding the model"):
+        return "Rebuilding the model for crochet: joining loose parts, smoothing tiny details"
+    if m.startswith("finding the parts"):
+        return "Finding the parts to make separately (legs, tail, ears, head)"
     if m.startswith("cut off"):
         return "Splitting the model into pieces"
     return m[:1].upper() + m[1:]

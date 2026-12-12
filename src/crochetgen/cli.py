@@ -103,6 +103,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="3D model: auto = make a model with arms, legs or ears in separate pieces with "
                         "sewing instructions when it needs it, split = always cut off parts that stick out, "
                         "one = a single piece only")
+    m.add_argument("--prepare", choices=["off", "none", "some", "strong"], default="off",
+                   help="3D model: rebuild it for crochet first (join loose parts, thicken parts too thin "
+                        "to crochet, smooth details smaller than a stitch: none, some or strong), and find "
+                        "legs, tail and ears as separate pieces from its shape")
     m.add_argument("--colors", type=int, help="3D model with colours or a texture: yarn colours to use "
                    "(default: as few as match the model, up to 6; 0 = ignore the model's colours)")
     m.add_argument("--yarns", type=Path, help="3D model with colours: file of yarns to choose from "
@@ -251,7 +255,8 @@ def _ami(a) -> int:
                       gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,
-                      pieces=a.pieces, colors=a.colors, yarns=yarns3d, out_dir=a.out)
+                      pieces=a.pieces, colors=a.colors, yarns=yarns3d, out_dir=a.out,
+                      prepare=None if a.prepare == "off" else a.prepare)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

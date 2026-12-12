@@ -77,13 +77,21 @@ def sharp_rounds(result: AmiResult, angle_deg: float = 50.0) -> list[int]:
     return [x for k, x in enumerate(out) if k == 0 or x - out[k - 1] > 1]
 
 
+def gauge_for(yarn_setup, gauge: Gauge | None, longest_cm: float | None) -> Gauge:
+    """The stitch size ``make_3d`` will use for these settings."""
+    if yarn_setup is not None:
+        return _plan(yarn_setup, gauge, longest_cm).gauge
+    return gauge or DEFAULT_AMI_GAUGE
+
+
 def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh: str | Path | None = None,
             width_cm: float | None = None, height_cm: float | None = None, gauge: Gauge | None = None,
             terms: Terms = Terms.US, name: str | None = None, axis: str = "auto", start: str = "auto",
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
             compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
             jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
-            colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None) -> Result3D:
+            colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None,
+            prepare=None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
     both when the model is round and keeps the closer simulated result.
@@ -98,7 +106,11 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
 
     ``yarn_setup`` (a ``yarn.YarnSetup``): the crocheter's yarn, strands and hook, anything left as
     None recommended. The stitch size then comes from it (``gauge``, if given, counts as a measured
-    swatch), and the report says what yarn and hook to use and how much yarn to buy."""
+    swatch), and the report says what yarn and hook to use and how much yarn to buy.
+
+    ``prepare`` (meshes only): rebuild the model for crochet first (``prepare3d``): ``"none"``,
+    ``"some"`` or ``"strong"`` smoothing, or a ``prepare3d.Prepared`` already made (and
+    approved) with the same size and gauge. None reads the model as it is."""
     plan = None
     if yarn_setup is not None:
         plan = _plan(yarn_setup, gauge, height_cm or width_cm)
@@ -109,7 +121,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
                           name=name, axis=axis, start=start, step=step, iterations=iterations,
                           target_strain=target_strain, compression=compression, method=method,
                           spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
-                          pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir)
+                          pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir, prepare=prepare)
     from . import live
 
     live.begin(piece=name or shape or "")
@@ -157,16 +169,42 @@ def _seed_from(start: str, surf: Surface, transform) -> int | None:
         assert p.shape == (3,)
     except (ValueError, AssertionError):
         raise ValueError("--start must be auto, top, bottom or a point on the model as x,y,z") from None
-    centre, scale = transform
+    if len(transform) > 2:  # prepared: its own axes
+        return nearest_vertex(surf, transform[2].from_file(p))
+    centre, scale = transform[:2]
     return nearest_vertex(surf, (p - centre) * scale)
+
+
+def _to_file(transform):
+    if len(transform) > 2:
+        return transform[2].to_file
+    return lambda p: p / transform[1] + transform[0]
 
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
-               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None):
+               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None, prepare=None):
     name = name or path.stem
-    surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
-                                   detail_cm=min(0.25, gauge.stitch_h_cm / 2))
+    split = None
+    if prepare is not None:
+        # rebuilt for crochet first (prepare3d): loose parts joined, thin parts thickened, small
+        # details smoothed, and the pieces found from its shape
+        from .prepare3d import Prepared, find_pieces
+        from .prepare3d import prepare as prepare_model
+
+        P = prepare if isinstance(prepare, Prepared) else prepare_model(
+            path, gauge, height_cm=height_cm, width_cm=width_cm, smooth=prepare, log=log)
+        if P.split is None and pieces != "one":
+            find_pieces(P, gauge, log=log)
+        surf = P.surf
+        transform = (P.transform[0], P.transform[1], P)
+        if pieces != "one" and start in ("auto", "", None):
+            split = P.split
+        if method == "auto":
+            method = "geodesic"  # the profile method would read the file again, unprepared
+    else:
+        surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
+                                       detail_cm=min(0.25, gauge.stitch_h_cm / 2))
     paint = surf.paint if colors != 0 else None
     if paint is not None and method == "auto":
         method = "geodesic"  # colours are placed on the stitches' positions on the model
@@ -174,10 +212,11 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     if pieces != "one" and seed is None:
         from .pieces3d import needs_split, split_model
 
-        if pieces == "split" or needs_split(surf, gauge):
+        if split is None and (pieces == "split" or needs_split(surf, gauge)):
             say = log or (lambda *_: None)
             say("the model branches: cutting it into pieces")
             split = split_model(surf, gauge, log=log)
+        if split is not None:
             if len(split.pieces) > 1:
                 from .assembly3d import make_assembly, write_assembly_files
 
@@ -194,7 +233,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
                         iterations=iterations, effort=effort, hand=hand, target_strain=target_strain,
                         compression=compression, log=log, jobs=jobs, stitches=stitches,
-                        coords=lambda p: p / transform[1] + transform[0],
+                        coords=_to_file(transform),
                         extra_cost=color_cost(paint, colors, yarns), extra_seeds=color_seeds(surf, paint, colors, yarns))
     chosen_method = "rounds along distance lines from the start point"
     round_note = None

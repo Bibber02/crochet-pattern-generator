@@ -63,12 +63,27 @@ The window has five steps on the left.
   has the same number of stitches. Measure your gauge in hdc for the right size.
 - **Accuracy** (amigurumi): *Normal* takes a few minutes. *Best* can take much
   longer but tries harder to match the shape.
+- **Prepare for crochet** (3D model files): models from the internet are made for screens
+  and 3D printers, not yarn. They often come in loose or overlapping parts (paws floating
+  just under the legs, a head pushed into a body) and have details far smaller than a
+  stitch (fur, whiskers). Before the pattern is made, the app rebuilds the model the way it
+  will be crocheted: loose parts are joined, parts too thin to crochet (under 6 stitches
+  around) are made a little fuller, and tiny details are smoothed away. It also finds the
+  legs, tail, ears and head to make as separate pieces. *Smooth away tiny details* suits
+  most models. *Keep every detail* keeps more of the shape (and can find a head on a
+  neck). *Smooth strongly* keeps only the main shapes. *Off* uses the model exactly as it is.
+- After you press **Make the pattern** for a model file, the **Check the model** tab shows the
+  model as it is next to how it will be crocheted, with each piece in its own colour. Press
+  **Looks good: make the pattern** to go on, or **Change the settings** to try another
+  Prepare for crochet setting or size.
 - While an amigurumi is being made, the **Watch it work** tab shows your model next to
   the closest crocheted shape found so far (simulated and stuffed), how many patterns
   have been tested and about how long is left. Drag the shapes to turn them. If the
   shape already looks good enough, press **Stop, this is good enough**: the app
   finishes the patterns it is testing at that moment and gives you the closest one.
-  The *Yarn and accuracy* tab then says that it was stopped early.
+  The *Yarn and accuracy* tab then says that it was stopped early. For a toy made in
+  pieces, the left picture shows all the pieces, with the one being made right now in
+  colour.
 
 **3. Yarn and hook**
 
