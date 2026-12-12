@@ -5,7 +5,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from crochetgen import check, errors, parse, write
-from crochetgen.chart2d import Gauge, Yarn, assign_cells, make_chart, salient_palette
+from crochetgen.chart2d import Gauge, Yarn, _salience_distance, make_chart, salient_palette
 from crochetgen.cli import main
 from crochetgen.color import kmeans, rgb8_to_oklab
 from crochetgen.edges2d import edge_offsets, stitch_keys, sub_row_error, sub_row_target
@@ -71,20 +71,6 @@ def test_near_blacks_are_not_two_colours():
     assert np.linalg.norm(out - lab_orange, axis=1).min() < 0.02  # orange kept, not a second black
 
 
-def test_mixed_cells_take_the_colour_covering_most_of_them():
-    # each 4x4 cell: 3 columns white, 1 column black (a thin outline); the average is grey,
-    # and the closest palette colour to that grey is a mid red that is nowhere in the cell.
-    fine = np.zeros((4, 8, 3))
-    white, black, mid = (rgb8_to_oklab(np.array(c)) for c in [(255, 255, 255), (0, 0, 0), (190, 120, 120)])
-    fine[:] = white
-    fine[:, 3] = black
-    fine[:, 7] = black
-    pal = np.array([white, black, mid])
-    assert (assign_cells(fine, pal, 1, 2) == 0).all()
-    avg = fine.reshape(1, 4, 2, 4, 3).mean(axis=(1, 3))
-    assert (np.linalg.norm(avg[..., None, :] - pal, axis=-1).argmin(-1) == 2).all()  # what averaging would do
-
-
 def test_photo_style_places_colours_by_cell_average():
     img = card()
     photo = make_chart(img, Gauge(16, 16), cols=60, n_colors=6, style="photo", min_patch=1)
@@ -92,10 +78,6 @@ def test_photo_style_places_colours_by_cell_average():
     nearest = np.linalg.norm(photo.target_lab[..., None, :] - lab, axis=-1).argmin(-1)
     # soft: each stitch is its average colour (up to rounding of the yarn colours to RGB)
     assert (photo.grid == nearest).mean() > 0.99
-    drawing = make_chart(img, Gauge(16, 16), cols=60, n_colors=6, style="drawing", min_patch=1)
-    lab = np.array([rgb8_to_oklab(np.array(p.rgb)) for p in drawing.palette])
-    nearest = np.linalg.norm(drawing.target_lab[..., None, :] - lab, axis=-1).argmin(-1)
-    assert (drawing.grid != nearest).mean() > 0.01  # crisp: outline stitches take their main colour
     with pytest.raises(ValueError):
         make_chart(img, Gauge(16, 16), cols=10, style="cartoonish")
 
@@ -196,8 +178,6 @@ def ring(width=4) -> np.ndarray:
 def test_thin_outline_becomes_a_one_stitch_line():
     from scipy import ndimage as ndi
 
-    from crochetgen.chart2d import find_outlines
-
     chart = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3)
     dark = min(chart.palette, key=lambda p: sum(p.rgb))
     assert sum(dark.rgb) < 120  # a 4-pixel line in 10-pixel stitches still gets its own yarn
@@ -211,16 +191,14 @@ def test_thin_outline_becomes_a_one_stitch_line():
     # inside is red, outside is the background: the ink does not bleed into either
     red = min(chart.palette, key=lambda p: abs(p.rgb[0] - 200) + p.rgb[1])
     assert (chart.grid[18:22, 18:22] == chart.palette.index(red)).all()
-    assert find_outlines(ring(), 40, 40) is not None
+    assert chart.line_width[1] == 1
 
 
 def test_no_outlines_in_flat_colour_or_photo_style():
-    from crochetgen.chart2d import find_outlines
-
     flat = np.zeros((200, 200, 3), dtype=np.uint8)
     flat[:, :100] = (200, 40, 40)
     flat[:, 100:] = (40, 60, 160)
-    assert find_outlines(flat, 20, 20) is None
+    assert make_chart(flat, Gauge(16, 16), cols=20, n_colors=3).line_width is None
     photo = make_chart(ring(), Gauge(16, 16), cols=40, n_colors=3, style="photo")
     assert len(photo.palette) <= 3  # no outline yarn: a hairline is only a blend in photo style
 
@@ -253,31 +231,8 @@ def test_outline_uses_the_nearest_yarn():
 
 def test_mid_grey_takes_a_grey_not_a_pale_blue():
     # the knight's crossguard: a grey between the dark and light grey yarns came out sky blue,
-    # which is a hair closer in plain OKLab but clearly the wrong kind of colour
+    # which is about as close in plain OKLab but clearly the wrong kind of colour
     pal = np.array([[0.778, -0.054, -0.070], [0.535, 0.0, 0.0], [0.817, 0.0, 0.0]])
-    fine = np.full((4, 4, 3), [0.674, 0.0, 0.0])
-    assert assign_cells(fine, pal, 1, 1, chroma_weight=1.0)[0, 0] == 0
-    assert assign_cells(fine, pal, 1, 1, chroma_weight=1.5)[0, 0] in (1, 2)
-
-
-def test_pixel_perfect_drops_doubled_corners():
-    from crochetgen.chart2d import pixel_perfect
-    m = np.zeros((5, 5), bool)
-    m[2, 0:3] = True
-    m[0:2, 2] = True  # an L: right, right, then up
-    m[1, 3] = False
-    out = pixel_perfect(m)
-    assert not out[2, 2] and out[2, 1] and out[1, 2]  # the corner goes, the line still touches
-
-
-def test_bold_outlines_are_even():
-    # a gently sloping ink line about two stitches thick: every column of the chart shows
-    # it exactly two stitches tall, not one here and three there
-    from PIL import Image, ImageDraw
-    from crochetgen.chart2d import find_outlines
-    img = Image.new("RGB", (400, 400), (120, 190, 230))
-    ImageDraw.Draw(img).line([(0, 150), (400, 250)], fill=(0, 0, 0), width=20)
-    lines = find_outlines(np.asarray(img), 40, 40)
-    assert lines is not None and lines.bold
-    per_col = lines.stitches[:, 3:-3].sum(axis=0)
-    assert (per_col == 2).all(), per_col
+    grey = np.array([[0.674, 0.0, 0.0]])
+    blue, dark, light = _salience_distance(grey, pal, 1.5)[0]
+    assert blue > 1.1 * max(dark, light)

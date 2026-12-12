@@ -230,25 +230,36 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   so a big shaded sky gets three blues while a small red cape disappears into a muddy
   brown. Colours are now chosen from many small clusters, each weighed by the square root
   of its area and by how *different* it is (hue counts 1.5 times; near-blacks count as one,
-  using OKLab lightness with a toe). The same scoring picks from your own yarn list
-  (`chart2d.salient_palette`)
-- **No invented outline colours.** A stitch half black outline and half grey averages to
-  a dark grey whose nearest yarn may be a red that is nowhere there. In drawing style a
-  stitch only takes a colour that is nearest for at least a quarter of its part of the
-  picture; among those its average decides (`chart2d.assign_cells`)
-- **Outlines one stitch wide.** In drawing style dark ink lines are found at the
-  picture's own resolution (a morphological closing paints over features thinner than
-  a stitch and a half; what got lighter is line), drawn along their middle as a line
-  about one stitch wide in one yarn, and painted over before the other colours are
-  chosen, so they neither vanish nor turn the areas next to them muddy
-  (`chart2d.find_outlines`, `chart2d.thin`). Bold lines (thicker than a stitch and a
-  half) are drawn as pixel artists draw them: thinned to their middle, doubled corners
-  on the diagonal steps removed (`chart2d.pixel_perfect`), then made an even two
-  stitches wide on the side where the ink lies (`chart2d.widen`), instead of
-  wandering between one and three stitches. Tried and not kept: edge-preserving
-  (bilateral) smoothing before reducing colours, which changed little
-- **Two picture styles**, `--style drawing` (default; the two points above) and
-  `--style photo` (colours follow the shading, each stitch takes its average colour)
+  because yarn never gets darker than about 2% of white). Two chosen colours never look the
+  same, and a colour that would be used for a handful of stitches next to a look-alike is left
+  out. The same scoring picks from your own yarn list (`chart2d.salient_palette`)
+- **Drawings: sort first, stitch last** (`crochetgen/drawing2d.py`). Shrinking a drawing to
+  stitches and then choosing colours cannot keep colours inside the lines: the shrunk picture
+  has blends where the lines were. So drawings are first sorted into yarn colours at the
+  picture's own sharpness, and only then turned into stitches:
+  1. Soft pixels along an edge are no colour of their own; each goes to the side it is closest
+     to. Yarn colours are chosen without them
+  2. The colour the lines are drawn in is found (most of it is in long narrow strokes), and
+     both edges of every line move a little, in or out, so the line is a whole number of
+     stitches wide. Lines thinner than a stitch are drawn one stitch wide along their middle.
+     Nothing is redrawn, so lines and tips stay where the picture has them
+  3. Each stitch takes the colour that fills most of it. Close calls go to the calmer edge,
+     but never when that would break a line, split an area or open a gap
+  4. Two stitches with a line between them in the picture never touch in the chart. The report
+     says so, or counts the places where a limit on colours per row made it impossible
+  5. On a chart so small that lines would cover the picture, they are left out and the colours
+     meet, except in a line drawing, which is nothing but lines
+- **Where this comes from.** Giving whole areas to the output pixels and keeping which areas
+  touch: Chen & Peng, [Topology-Preserving Downsampling of Binary
+  Images](https://arxiv.org/abs/2407.17786). Keeping thin features connected: Kopf et al.,
+  [Content-Adaptive Image
+  Downscaling](https://johanneskopf.de/publications/downscaling/paper/downscaling.pdf).
+  Widening thin lines before shrinking: [PixelOE](https://github.com/KohakuBlueleaf/PixelOE).
+  Trading the right colour for a calmer edge is the Potts model (Boykov et al., [Fast
+  Approximate Energy Minimization via Graph
+  Cuts](https://www.csd.uwo.ca/~yboykov/Papers/pami01.pdf)), here solved stitch by stitch
+- **Two picture styles**, `--style drawing` (default; as above) and `--style photo` (colours
+  follow the shading, each stitch takes its average colour)
 - **Smooth edges** for graphgan, `--smooth-edges`: rows of hdc where some stitches along
   outlines are dc (a third of a row taller) or sc (a third shorter), so colour boundaries
   can sit between rows, as in the wave stitch. Each column's boundaries stay within a
@@ -371,6 +382,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `text.py` | Writer and parser |
 | `color.py` | OKLab colour maths, delta E, k-means |
 | `chart2d.py` | Picture to colour chart: sizing, colour choice, cleanup, accuracy |
+| `drawing2d.py` | Drawings to stitches: colours inside the lines, even lines |
 | `patterns2d.py` | Graphgan and C2C instructions from a chart |
 | `render.py` | Chart PNG and SVG |
 | `make2d.py` | Picture to all output files in one call, yarn amounts, report |

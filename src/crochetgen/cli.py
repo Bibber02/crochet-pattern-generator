@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--colors", type=int, default=6, help="number of colours (with --yarns: how many to pick)")
     g.add_argument("--yarns", type=Path, help="text file, one yarn per line: 'Name #rrggbb'")
     g.add_argument("--style", choices=["drawing", "photo"], default="drawing",
-                   help="drawing (default): keep every distinct colour, crisp outlines; "
+                   help="drawing (default): keep every distinct colour, even lines with the colours inside; "
                         "photo: colours follow the shading, soft edges")
     g.add_argument("--smooth-edges", action="store_true",
                    help="graphgan: rows of hdc with taller dc and shorter sc along outlines")

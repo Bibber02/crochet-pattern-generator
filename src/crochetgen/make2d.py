@@ -28,8 +28,8 @@ DEFAULT_GAUGE.setdefault("filet", Gauge(4, 4))  # squares per 10 cm; very yarn d
 SMOOTH_GAUGE = Gauge(15, 11)
 
 STYLE_NOTE = {
-    "drawing": "Picture style: drawing (every clearly different colour kept, crisp outlines). "
-               "For photos try the photo style.",
+    "drawing": "Picture style: drawing (every clearly different colour kept, even lines, colours "
+               "inside the lines). For photos try the photo style.",
     "photo": "Picture style: photo (colours follow the shading, soft edges). For cartoons, "
              "logos and drawings try the drawing style.",
 }
@@ -256,8 +256,9 @@ def _with_plan(report: str, chart: Chart, technique: str, plan: YarnPlan, swatch
         cm, names = {"A": sum(cm.values())}, {"A": "thread"}
     lines = plan.describe() + [""] + amounts_lines(plan, cm, names)
     if technique != "filet":
-        spread = cell_spread(image, chart.rows, chart.cols)
-        w = 1.0 / (1.0 + (spread / 0.02) ** 2)
+        w = None  # in a drawing every stitch stands for one colour of the picture
+        if not chart.areas:
+            w = 1.0 / (1.0 + (cell_spread(image, chart.rows, chart.cols) / 0.02) ** 2)
         advice = advice_lines(chart.target_lab, [p.rgb for p in chart.palette], [p.name for p in chart.palette],
                                      weights=w, own_yarns=bool(yarns), unit=UNITS[technique],
                                      other_yarns=[(y.name, y.rgb) for y in yarns or []
@@ -328,6 +329,7 @@ def _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_co
         acc = chart.accuracy()
         lines.append(f"Colour accuracy (delta E vs picture, lower is better; ~2 is barely visible): "
                      f"mean {acc['mean']:.1f}, 95% of cells under {acc['p95']:.1f}, worst {acc['max']:.1f}")
+        lines += _line_report(chart, unit, bool(max_colors or max_changes is not None or min_run > 1))
         if chart.smooth_edges:
             kinds = chart.stitch_keys()
             n_dc, n_sc = int((kinds == "dc").sum()), int((kinds == "sc").sum())
@@ -342,6 +344,24 @@ def _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_co
     lines += [f"  {p}" for p in problems]
     lines += [""] + notes if notes else []
     return "\n".join(lines) + "\n"
+
+
+def _line_report(chart: Chart, unit: str, limits: bool) -> list[str]:
+    """How the lines of a drawing came out, and whether the colours stay inside them."""
+    if chart.line_width is None:
+        return []
+    picture, drawn = chart.line_width
+    if not drawn:
+        return [f"Lines: much thinner than one of these {unit} ({picture:.1f}); drawn one wide they would cover "
+                f"the picture, so they are left out and the colours meet. More {unit} (a bigger piece or "
+                "thinner yarn) brings them back"]
+    out = [f"Lines: about {picture:.1f} {unit} wide in the picture, drawn {drawn} wide"]
+    if chart.leaks:
+        out.append(f"  colour runs across a line in {len(chart.leaks)} places"
+                   + (" (because of the limits on colours, changes or runs per row)" if limits else ""))
+    else:
+        out.append("  no colour runs across a line")
+    return out
 
 
 def _lab(rgb):
