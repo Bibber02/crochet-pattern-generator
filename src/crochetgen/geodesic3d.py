@@ -137,7 +137,10 @@ class GeoTarget:
                 lv = grid[prev] + t * (grid[j] - grid[prev])
                 out.append(lv)
                 steps += 1
-                k = j if t > 0.5 else prev
+                # Move on to the nearer line, but always forward: where two neighbouring lines are
+                # more than a step apart (the main loop jumps, e.g. from a leg to the body), staying
+                # on the same line would add rounds there for ever.
+                k = j if (t > 0.5 or prev == k) else prev
 
         _, total = walk(step_cm)
         gaps = max(3, int(round(total)))

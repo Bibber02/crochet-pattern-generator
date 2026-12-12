@@ -179,3 +179,23 @@ def test_parallel_search_with_several_optimizers(sphere_surface):
     assert r.sims_total > 3
     assert sum("simulations)" in t for t in r.tried) == 2
     assert not errors(check(r.pattern))
+
+
+def test_curvature_spacing_ends_where_distance_lines_jump():
+    """Two neighbouring distance lines further apart than a round (the main loop jumping from
+    a leg to the body) once made the round spacing loop for ever, until memory ran out."""
+    import numpy as np
+
+    from crochetgen.geodesic3d import GeoTarget
+    from crochetgen.mesh3d import Surface
+
+    t = GeoTarget.__new__(GeoTarget)
+    ang = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+    ring = lambda z, r: np.c_[r * np.cos(ang), r * np.sin(ang), np.full(48, z)]
+    zs = [0.5, 1.0, 1.5, 6.0, 6.5, 7.0]  # a jump of 4.5 cm between the 3rd and 4th line
+    t.surf = Surface(np.array([[0, 0, 0.0], [0, 0, 7.5]]), np.zeros((0, 3), dtype=int))
+    t.seed, t.top, t.D = 0, 1, 7.5
+    t.fine = np.array(zs)
+    t._pts = [ring(z, 1.0) for z in zs]
+    lv = t.levels(0.5, "curvature")
+    assert 3 <= len(lv) < 40 and np.all(np.diff(lv) > 0)

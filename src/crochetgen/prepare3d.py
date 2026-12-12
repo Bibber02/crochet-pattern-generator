@@ -1,0 +1,443 @@
+"""Prepare a 3D model for crochet, before any pattern is made.
+
+Models from the internet are made for screens and printers, not for yarn: they come in many
+loose or overlapping parts (a head stuck into a body, paws floating just below the legs),
+have holes, and carry details far smaller than a stitch (fur, whiskers, eyelids) that cost
+time and memory and only confuse the search. This step rebuilds the model the way a
+crocheter sees it:
+
+1. Every part of the file is drawn into a grid of small cubes. Gaps narrower than about half
+   a stitch are closed, so parts that nearly touch become one shape, and holes are filled.
+2. Parts thinner than a crocheted tube are thickened a little, so ears and tails survive.
+3. Details smaller than a stitch are smoothed away (how much: ``smooth``).
+4. A new, even surface is made from the grid (surface nets), with about one point per
+   half-stitch: small enough to follow the shape, few enough to be quick.
+5. The parts that stick out are found (``limb_parts``): what disappears when the shape is
+   "opened" with a ball about as thick as a leg. Legs, tail and ears become separate pieces.
+
+Everything here uses numpy and scipy only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from scipy import ndimage as ndi
+
+from .chart2d import Gauge
+from .mesh3d import Surface
+
+SMOOTH = {"none": 0.0, "some": 0.35, "strong": 0.7}  # blur, in stitch widths
+Y_UP = np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]])  # (x, y, z) -> (x, -z, y)
+MIN_TUBE = 6 / np.pi  # across the smallest crocheted tube (6 stitches around), in stitch widths
+
+
+@dataclass
+class Grid:
+    """A model as a grid of cubes: ``inside`` (bool), cube size ``pitch`` (cm), corner ``origin``."""
+
+    inside: np.ndarray
+    origin: np.ndarray
+    pitch: float
+
+    def index(self, P: np.ndarray) -> np.ndarray:
+        ijk = np.floor((P - self.origin) / self.pitch).astype(int)
+        return np.clip(ijk, 0, np.array(self.inside.shape) - 1)
+
+
+@dataclass
+class Prepared:
+    surf: Surface  # the rebuilt model, in cm, centred as load_surface does
+    transform: tuple[np.ndarray, float]  # (centre, scale): file coordinates -> cm
+    before: tuple[np.ndarray, np.ndarray]  # the file's own mesh, in cm, for showing
+    grid: Grid
+    notes: list[str] = field(default_factory=list)
+    rot: np.ndarray = field(default_factory=lambda: np.eye(3))  # file axes -> z up (applied first)
+    split: object = None  # pieces3d.Split, once ``find_pieces`` has run
+
+    def to_file(self, p: np.ndarray) -> np.ndarray:
+        """A point (cm) back in the file's own coordinates."""
+        c, s = self.transform
+        return (p / s + c) @ self.rot
+
+    def from_file(self, p: np.ndarray) -> np.ndarray:
+        c, s = self.transform
+        return (np.asarray(p, float) @ self.rot.T - c) * s
+
+
+# ------------------------------------------------------------------ surface nets
+
+def surface_nets(sdf: np.ndarray, origin: np.ndarray, pitch: float,
+                 with_cells: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """A closed triangle surface where ``sdf`` (negative inside) crosses zero. One point per
+    grid cell the surface passes through (the mean of where it crosses the cell's edges), and
+    two triangles for every grid edge it crosses. The grid must be outside all around."""
+    inside = sdf < 0
+    shape = np.array(sdf.shape)
+    cell_shape = tuple(shape - 1)
+    acc = np.zeros(cell_shape + (3,))
+    cnt = np.zeros(cell_shape)
+    quads = []
+    for ax in range(3):
+        a = [slice(None)] * 3
+        b = [slice(None)] * 3
+        a[ax], b[ax] = slice(0, -1), slice(1, None)
+        fa, fb = sdf[tuple(a)], sdf[tuple(b)]
+        cross = inside[tuple(a)] != inside[tuple(b)]
+        idx = np.argwhere(cross)  # the lower end of each crossed edge
+        if len(idx) == 0:
+            continue
+        va, vb = fa[cross], fb[cross]
+        t = va / np.where(va - vb == 0, 1e-12, va - vb)
+        pt = idx.astype(float)
+        pt[:, ax] += t
+        # the four cells around this edge: offsets of -1/0 in the two other axes
+        o1, o2 = [d for d in range(3) if d != ax]
+        cells = []
+        for d1, d2 in ((0, 0), (-1, 0), (-1, -1), (0, -1)):
+            c = idx.copy()
+            c[:, o1] += d1
+            c[:, o2] += d2
+            cells.append(c)
+        cells = np.stack(cells, axis=1)  # (n, 4, 3)
+        ok = (cells >= 0).all(axis=(1, 2)) & (cells < np.array(cell_shape)).all(axis=(1, 2))
+        for k in range(4):
+            c = cells[ok, k]
+            np.add.at(acc, (c[:, 0], c[:, 1], c[:, 2]), pt[ok])
+            np.add.at(cnt, (c[:, 0], c[:, 1], c[:, 2]), 1)
+        flip = inside[tuple(a)][cross][ok]  # inside below: the surface faces up the axis
+        quads.append((cells[ok], flip, ax))
+    has = cnt > 0
+    vid = np.full(cell_shape, -1, dtype=np.int64)
+    vid[has] = np.arange(int(has.sum()))
+    V = acc[has] / cnt[has][:, None] * pitch + origin
+    faces = []
+    for cells, flip, ax in quads:
+        ids = vid[cells[..., 0], cells[..., 1], cells[..., 2]]  # (n, 4)
+        # winding: the cycle above goes one way round the axis; flip where inside is on the far side
+        right_handed = ax == 1  # the (o1, o2) order is (x, z) for the y axis: opposite turn
+        rev = ~(flip ^ right_handed)
+        q = np.where(rev[:, None], ids[:, ::-1], ids)
+        faces.append(np.c_[q[:, 0], q[:, 1], q[:, 2]])
+        faces.append(np.c_[q[:, 0], q[:, 2], q[:, 3]])
+    F = np.vstack(faces) if faces else np.zeros((0, 3), dtype=np.int64)
+    if with_cells:
+        return V, F, np.argwhere(has)
+    return V, F
+
+
+def _pinched(F: np.ndarray) -> np.ndarray:
+    """Vertices where two sheets of the surface touch: on an edge shared by more than two
+    triangles, or where the triangles around a vertex form more than one fan."""
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+
+    e = np.sort(np.r_[F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]], axis=1)
+    u, c = np.unique(e, axis=0, return_counts=True)
+    bad = set(np.unique(u[c > 2]).tolist())
+    # fans: nodes are (vertex, triangle) pairs; two are joined when the triangles share an edge
+    # through that vertex
+    nf, m = len(F), int(F.max()) + 1
+    corner = F.ravel()
+    key = corner.astype(np.int64) * nf + np.repeat(np.arange(nf), 3)
+    order = {k: i for i, k in enumerate(key.tolist())}
+    ek = np.concatenate([np.sort(F[:, [a, b]], axis=1) @ np.array([m, 1]) for a, b in ((0, 1), (1, 2), (2, 0))])
+    ef = np.tile(np.arange(nf), 3)
+    srt = np.argsort(ek, kind="stable")
+    ek, ef = ek[srt], ef[srt]
+    same = np.nonzero(ek[1:] == ek[:-1])[0]
+    f1, f2 = ef[same], ef[same + 1]
+    rows, cols = [], []
+    for v in (ek[same] // m, ek[same] % m):  # both ends of each shared edge
+        rows.append(np.fromiter((order[k] for k in (v * nf + f1).tolist()), dtype=np.int64, count=len(v)))
+        cols.append(np.fromiter((order[k] for k in (v * nf + f2).tolist()), dtype=np.int64, count=len(v)))
+    r, cc = np.concatenate(rows), np.concatenate(cols)
+    g = sp.coo_matrix((np.ones(len(r)), (r, cc)), shape=(len(key), len(key)))
+    _, lab = connected_components(g, directed=False)
+    fans = np.zeros(m, dtype=int)
+    pairs = np.unique(np.c_[corner, lab], axis=0)
+    np.add.at(fans, pairs[:, 0], 1)
+    bad |= set(np.nonzero(fans > 1)[0].tolist())
+    return np.array(sorted(bad), dtype=np.int64)
+
+
+# ------------------------------------------------------------------ the grid
+
+def _edt(mask: np.ndarray, pitch: float) -> np.ndarray:
+    """Distance (cm) from each cube in ``mask`` to the nearest cube outside it."""
+    return ndi.distance_transform_edt(mask) * pitch
+
+
+def voxelize(V: np.ndarray, F: np.ndarray, pitch: float, *, gap: float) -> Grid:
+    """Every triangle of the file drawn into a grid, gaps up to ``gap`` cm closed, holes filled."""
+    pad = gap + 3 * pitch
+    lo = V.min(axis=0) - pad
+    shape = np.ceil((V.max(axis=0) + pad - lo) / pitch).astype(int) + 1
+    shell = np.zeros(shape, dtype=bool)
+    # points on every triangle, closer together than a cube
+    tri = V[F]
+    longest = np.linalg.norm(tri - np.roll(tri, 1, axis=1), axis=2).max(axis=1)
+    n_sub = np.clip(np.ceil(longest / (0.5 * pitch)).astype(int), 1, 400)
+    for n in np.unique(n_sub):
+        sel = tri[n_sub == n]
+        i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing="ij")
+        keep = i + j <= n
+        u, v = i[keep] / n, j[keep] / n
+        P = (sel[:, None, 0] * (1 - u - v)[None, :, None] + sel[:, None, 1] * u[None, :, None]
+             + sel[:, None, 2] * v[None, :, None]).reshape(-1, 3)
+        ijk = np.floor((P - lo) / pitch).astype(int)
+        shell[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+    # close gaps: grow the shell by ``gap``, fill what it encloses, shrink back by ``gap``
+    grown = _edt(~shell, pitch) <= gap
+    filled = ndi.binary_fill_holes(grown)
+    inside = _edt(filled, pitch) > gap
+    inside |= ndi.binary_fill_holes(shell)  # thin closed parts the shrinking took away
+    return Grid(inside, lo, pitch)
+
+
+def keep_largest(grid: Grid) -> tuple[Grid, float]:
+    """The largest connected part, and the share of the volume left out."""
+    lab, n = ndi.label(grid.inside)
+    if n <= 1:
+        return grid, 0.0
+    sizes = np.bincount(lab.ravel())[1:]
+    k = int(np.argmax(sizes)) + 1
+    return Grid(lab == k, grid.origin, grid.pitch), 1 - sizes.max() / sizes.sum()
+
+
+def thicken(grid: Grid, min_thick: float, extra: float = 0.0) -> Grid:
+    """Make parts thinner than ``min_thick`` (cm) about that thick. The smallest tube that can
+    be crocheted in rounds has 6 stitches around, so legs, tails and ears thinner than that
+    are made fuller, by as much as each is too thin (plus ``extra``: what smoothing will take
+    off again)."""
+    r = 0.5 * min_thick
+    d_in = _edt(grid.inside, grid.pitch)
+    core = _edt(~(d_in >= r), grid.pitch) <= r  # opening with a ball of radius r
+    thin = grid.inside & ~core
+    if not thin.any():
+        return grid
+    # only parts that stick out: a thin rind along a rounded edge of the body is not one
+    lab, n = ndi.label(thin)
+    reach = ndi.maximum(_edt(~core, grid.pitch), lab, index=np.arange(1, n + 1))
+    # how thick each part is: twice the largest distance to its edge, along its middle
+    half = ndi.maximum(d_in, lab, index=np.arange(1, n + 1))
+    need = np.where(reach > r, np.maximum(r - half, 0.0) + extra, 0.0)
+    # grow each part on its own, and never into the gap next to another thin part: two legs
+    # close together stay two legs
+    grows = {k: _edt(~(lab == k), grid.pitch) <= need[k - 1] for k in range(1, n + 1) if need[k - 1] > 0}
+    if not grows:
+        return grid
+    out = grid.inside.copy()
+    for k, g in grows.items():
+        others = thin & (lab != k)
+        for j, h in grows.items():
+            if j != k:
+                others |= h
+        if others.any():
+            g &= _edt(~others, grid.pitch) > 2 * grid.pitch
+        out |= g
+    return Grid(out, grid.origin, grid.pitch)
+
+
+def rebuild(grid: Grid, *, blur_cm: float, mesh_pitch: float) -> tuple[np.ndarray, np.ndarray]:
+    """A smooth, even surface from the grid."""
+    d = _edt(~grid.inside, grid.pitch) - _edt(grid.inside, grid.pitch)
+    # the two distance transforms are each 0 on their own side: shift so zero lies on the boundary
+    d = np.where(grid.inside, d + 0.5 * grid.pitch, d - 0.5 * grid.pitch)
+    if blur_cm > 0:
+        d = ndi.gaussian_filter(d, blur_cm / grid.pitch, mode="nearest")
+    origin = grid.origin + 0.5 * grid.pitch  # cube centres
+    zoom = grid.pitch / mesh_pitch
+    if abs(zoom - 1) > 1e-6:
+        d = ndi.zoom(d, zoom, order=1, mode="nearest", grid_mode=False)
+        pitch = (np.array(grid.inside.shape) - 1) * grid.pitch / (np.array(d.shape) - 1)
+    else:
+        pitch = np.full(3, grid.pitch)
+    d = np.pad(d, 1, constant_values=d.max())  # outside all around
+    for _ in range(6):
+        V, F, cells = surface_nets(d, np.zeros(3), 1.0, with_cells=True)
+        bad = _pinched(F)
+        if len(bad) == 0:
+            break
+        # where two sheets touch, open the pinch a little (shrink the inside there) and redo
+        for c in cells[bad]:
+            d[c[0]:c[0] + 2, c[1]:c[1] + 2, c[2]:c[2] + 2] += 0.3 * float(np.min(pitch))
+    V = (V - 1) * pitch + origin
+    return V, F
+
+
+def _euler(F: np.ndarray) -> int:
+    """V - E + F: 2 for one ball-like closed surface."""
+    e = np.unique(np.sort(np.r_[F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]], axis=1), axis=0)
+    return int(len(np.unique(F)) - len(e) + len(F))
+
+
+def _clean(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One closed, consistently oriented surface (the largest), without degenerate triangles."""
+    import trimesh
+
+    m = trimesh.Trimesh(V, F, process=True)
+    m.update_faces(m.nondegenerate_faces())
+    m.remove_unreferenced_vertices()
+    parts = m.split(only_watertight=False)
+    if len(parts) > 1:
+        m = max(parts, key=lambda p: p.area)
+    trimesh.repair.fix_normals(m)
+    if m.volume < 0:
+        m.invert()
+    return np.asarray(m.vertices, float), np.asarray(m.faces, np.int64)
+
+
+# ------------------------------------------------------------------ the whole step
+
+def prepare(path: str | Path, gauge: Gauge, *, height_cm: float | None = None, width_cm: float | None = None,
+            smooth: str = "some", log=None) -> Prepared:
+    """Load a model file and rebuild it for crochet (see the module notes)."""
+    import trimesh
+
+    from .paint3d import read_paint
+
+    say = log or (lambda *_: None)
+    say("reading the model")
+    mesh = trimesh.load(path, force="mesh", process=True)
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise ValueError("could not read a triangle mesh from the file")
+    paint = read_paint(mesh)
+    V0 = np.asarray(mesh.vertices, float)
+    F0 = np.asarray(mesh.faces, np.int64)
+    rot = Y_UP if Path(path).suffix.lower() in (".glb", ".gltf") else np.eye(3)  # glTF has y up
+    V0 = V0 @ rot.T
+    if paint is not None:
+        paint.V = paint.V @ rot.T
+    notes: list[str] = []
+    c = V0.mean(axis=0)
+    w, vec = np.linalg.eigh(np.cov((V0 - c).T))
+    axes = vec[:, ::-1].T
+    ext = np.ptp(V0 @ axes.T, axis=0)
+    if height_cm:
+        scale = height_cm / ext[0]
+    elif width_cm:
+        scale = width_cm / ext[1]
+    else:
+        scale = 1.0
+        notes.append("no size given: mesh units were taken as cm")
+    V = (V0 - c) * scale
+    size = float(ext[0] * scale)
+    sw = gauge.stitch_w_cm
+    # cubes: small enough for thin parts, at most about 160 along the longest side
+    pitch = max(size / 200, min(0.1, sw / 6))
+    say("rebuilding the model for crochet")
+    grid = voxelize(V, F0, pitch, gap=max(pitch, 0.15 * sw))  # parts a hair apart in the file
+    grid, lost = keep_largest(grid)
+    if lost > 0.02:
+        notes.append(f"parts of the model that do not touch the rest were left out (about {100 * lost:.0f}% "
+                     "of it): join them in a 3D tool, or make them separately")
+    blur = SMOOTH[smooth] * sw
+    detail = min(0.25, gauge.stitch_h_cm / 2)
+    # thickening can make two parts that nearly touch grow into each other (paws side by side)
+    # and leave a hole through the shape: then thicken less
+    for extra, min_thick in ((0.5 * blur, MIN_TUBE * sw), (0.0, MIN_TUBE * sw), (0.0, 0.0)):
+        g = thicken(grid, min_thick, extra=extra) if min_thick else grid
+        Vn, Fn = rebuild(g, blur_cm=max(blur, 0.5 * pitch), mesh_pitch=max(pitch, 0.8 * detail))
+        Vn, Fn = _clean(Vn, Fn)
+        if _euler(Fn) == 2:
+            break
+    grid = g
+    if smooth != "none":
+        notes.append("details smaller than a stitch were smoothed away" if smooth == "some"
+                     else "the model was smoothed strongly: only its main shapes are kept")
+    if paint is not None:
+        paint.V = (paint.V - c) * scale
+    surf = Surface(Vn, Fn, list(notes), paint=paint)
+    return Prepared(surf, (c, scale), (V, F0), grid, notes, rot)
+
+
+def find_pieces(P: Prepared, gauge: Gauge, *, log=None):
+    """Cut the prepared model into the pieces a crocheter would make (sets and returns
+    ``P.split``): parts that stick out (legs, tail, ears) first, then the head if it sits on a
+    clear neck, then anything else that still branches."""
+    from .pieces3d import Piece, Split, genus, split_model
+
+    say = log or (lambda *_: None)
+    say("finding the parts to make separately")
+    limbs = sorted(limb_parts(P.surf, P.grid, gauge), key=lambda l: l.volume)
+    if not limbs and genus(P.surf) == 0:
+        from .pieces3d import needs_split
+
+        if not needs_split(P.surf, gauge):
+            P.split = Split([Piece(P.surf, None, label="body")], [])
+            return P.split
+    P.split = split_model(P.surf, gauge, log=log, limbs=[(P.surf.V[l.tip], l.level) for l in limbs])
+    return P.split
+
+
+# ------------------------------------------------------------------ parts that stick out
+
+@dataclass
+class Limb:
+    tip: int  # vertex of the surface at the far end
+    level: float  # distance (cm, along the surface from the tip) at which it meets the rest
+    volume: float  # cm^3
+
+
+def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) -> list[Limb]:
+    """Parts that stick out and are clearly thinner than the main body (legs, tail, ears):
+    what an opening with a ball of ``ratio`` times the body's thickness takes away. Each is
+    given by its tip and where, measured from the tip, it meets the rest."""
+    from .geodesic3d import GeoTarget
+
+    d_in = _edt(grid.inside, grid.pitch)
+    R = float(d_in.max())
+    r = ratio * R
+    core = _edt(~(d_in >= r), grid.pitch) <= r
+    core &= grid.inside
+    d_core = _edt(~core, grid.pitch)  # how far each cube is from the core
+    # what the opening took away, without the thin rind it leaves along the core's edges (that
+    # rind would join a leg to the belly)
+    rest = grid.inside & ~core & (d_core > 0.3 * r)
+    lab, n = ndi.label(rest)
+    if n == 0:
+        return []
+    vox = grid.pitch ** 3
+    # a vertex sits on the surface, half in and half out of the grid: look one cube inwards
+    vi = grid.index(surf.V - _vertex_normals(surf) * grid.pitch)
+    vlab = lab[vi[:, 0], vi[:, 1], vi[:, 2]]
+    vcore = d_core[vi[:, 0], vi[:, 1], vi[:, 2]]
+    core_lab, _ = ndi.label(core)
+    sizes = np.bincount(lab.ravel(), minlength=n + 1)
+    reach = ndi.maximum(d_core, lab, index=np.arange(1, n + 1))
+    min_vol = (2 * gauge.stitch_w_cm) ** 3
+    grow = int(np.ceil(0.3 * r / grid.pitch)) + 2
+    out = []
+    for k in range(1, n + 1):
+        if sizes[k] * vox < min_vol or reach[k - 1] < 0.6 * r:
+            continue  # too small, or does not stick out
+        comp = lab == k
+        # which core parts it touches: a limb touches exactly one (a neck touches two)
+        touch = ndi.binary_dilation(comp, iterations=grow) & core
+        if len(np.unique(core_lab[touch])) != 1:
+            continue
+        verts = np.nonzero(vlab == k)[0]
+        if len(verts) < 10:
+            continue
+        # where it meets the rest: its points closest to the core
+        base = verts[vcore[verts] <= np.percentile(vcore[verts], 15)]
+        # its tip: of the points that stick out furthest, the one furthest from where it meets
+        # the rest (the end of a paw, not the side of it that touches the other paw)
+        outer = verts[vcore[verts] >= 0.8 * vcore[verts].max()]
+        tip = int(outer[np.argmax(np.linalg.norm(surf.V[outer] - surf.V[base].mean(axis=0), axis=1))])
+        t = GeoTarget(surf, tip, gauge)
+        level = float(np.median(t.phi[base]))
+        out.append(Limb(tip, level, float(sizes[k] * vox)))
+    return out
+
+
+def _vertex_normals(surf: Surface) -> np.ndarray:
+    V, F = surf.V, surf.F
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n = np.zeros_like(V)
+    for i in range(3):
+        np.add.at(n, F[:, i], fn)
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)

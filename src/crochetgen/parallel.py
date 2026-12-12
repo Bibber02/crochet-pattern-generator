@@ -43,8 +43,8 @@ def pmap(fn, items, jobs: int | None = None) -> list:
 
     items = list(items)
     jobs = default_jobs() if jobs is None else jobs
-    if jobs <= 1 or len(items) <= 1:
-        return [fn(x) for x in items]
+    if jobs <= 1 or len(items) <= 1 or live.stopped():  # after Stop each job is one quick simulation:
+        return [fn(x) for x in items]               # starting helper processes would take longer
     watch = live.active()  # the app is watching: the workers report their progress to it
     init = dict(zip(("initializer", "initargs"), watch.worker_args())) if watch is not None else {}
     with _single_threaded_children(), ProcessPoolExecutor(min(jobs, len(items)),

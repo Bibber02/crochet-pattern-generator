@@ -55,7 +55,7 @@ def _view_basis(axes: np.ndarray | None, V: np.ndarray) -> np.ndarray:
 
 def render(img: QImage, rect: QRectF, V: np.ndarray, F: np.ndarray, basis: np.ndarray, azimuth: float,
            elevation: float, scale: float, centre: np.ndarray, rgb) -> None:
-    """Draw a shaded mesh into ``rect`` of ``img``."""
+    """Draw a shaded mesh into ``rect`` of ``img``. ``rgb``: one colour, or one per triangle."""
     if len(F) == 0:
         return
     a, e = np.radians(azimuth), np.radians(elevation)
@@ -72,7 +72,9 @@ def render(img: QImage, rect: QRectF, V: np.ndarray, F: np.ndarray, basis: np.nd
     cx, cy = rect.center().x(), rect.center().y()
     xs = cx + tri[order, :, 0] * scale
     ys = cy - tri[order, :, 2] * scale
-    cols = (np.array(rgb)[None, :] * shade[order, None]).astype(int)
+    base = np.asarray(rgb, float)
+    base = np.broadcast_to(base, (len(F), 3))[order]
+    cols = (base * shade[order, None]).astype(int)
     p = QPainter(img)
     p.setClipRect(rect)
     for (x0, x1, x2), (y0, y1, y2), (r, g, b) in zip(xs.tolist(), ys.tolist(), cols.tolist()):
@@ -83,8 +85,31 @@ def render(img: QImage, rect: QRectF, V: np.ndarray, F: np.ndarray, basis: np.nd
     p.end()
 
 
+class _Panel:
+    """One side of the view: meshes with colours, a caption, and the frame they are drawn in."""
+
+    def __init__(self, meshes=(), caption: str = "", frame=None):
+        if meshes:
+            Vs, Fs, Cs, off = [], [], [], 0
+            for V, F, rgb in meshes:
+                Vs.append(V)
+                Fs.append(F + off)
+                Cs.append(np.broadcast_to(np.asarray(rgb, float), (len(F), 3)))
+                off += len(V)
+            self.V, self.F, self.C = np.vstack(Vs), np.vstack(Fs), np.vstack(Cs)
+        else:
+            self.V = self.F = self.C = None
+        self.caption = caption
+        if frame is None and self.V is not None:
+            c = self.V.mean(axis=0)
+            frame = (c, float(np.linalg.norm(self.V - c, axis=1).max()))
+        self.frame = frame
+        self.img = None
+
+
 class ShapeView(QWidget):
-    """The model (left, grey) and the closest piece so far (right), turned together by dragging."""
+    """Two pictures side by side (e.g. the model and the closest piece so far), turned together
+    by dragging. Each is a list of meshes with their colours."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,40 +119,44 @@ class ShapeView(QWidget):
         self.setToolTip("Drag to turn")
         self.azimuth, self.elevation = 35.0, 15.0
         self._drag = None
+        self._thin: dict = {}
         self.clear()
 
     def clear(self) -> None:
-        self.model = None  # (V, F) thinned
-        self.shape = None
+        self.panels = [_Panel(), _Panel()]
         self.basis = None
-        self._centre = None
-        self._radius = None
-        self._model_img = None
-        self._shape_img = None
-        self._key = None
         self.update()
 
-    def set_model(self, model, axes) -> None:
-        if model is None:
-            self.model, self.basis, self._centre, self._radius = None, None, None, None
+    def thinned(self, V, F):
+        key = (id(V), id(F), len(V), len(F))
+        if key not in self._thin:
+            if len(self._thin) > 64:
+                self._thin.clear()
+            self._thin[key] = (V, F, thin(V, F))  # keep V, F alive so their ids stay theirs
+        return self._thin[key][2]
+
+    def set_basis(self, axes, V=None, upright: bool = False) -> None:
+        """``upright``: the model's own z axis is up (prepared models), rather than its longest side."""
+        if upright:
+            self.basis = np.eye(3)
         else:
-            V, F = thin(*model)
-            self.model = (V, F)
-            self.basis = _view_basis(axes, V)
-            self._centre = V.mean(axis=0)
-            self._radius = float(np.linalg.norm(V - self._centre, axis=1).max())
-        self._model_img = self._shape_img = None
+            self.basis = _view_basis(axes, V) if (axes is not None or V is not None) else None
+        for p in self.panels:
+            p.img = None
         self.update()
 
-    def set_shape(self, points, triangles) -> None:
-        if points is None:
-            self.shape = None
-        else:
-            self.shape = thin(points, triangles)
-            if self.basis is None:  # no model: keep the first shape's directions, so the view holds still
-                self.basis = _view_basis(None, self.shape[0])
-        self._shape_img = None
+    def set_panel(self, i: int, meshes, caption: str, frame=None) -> None:
+        """``meshes``: [(V, F, rgb)], thinned here for drawing."""
+        thinned = [(*self.thinned(V, F), rgb) for V, F, rgb in meshes]
+        self.panels[i] = _Panel(thinned, caption, frame)
+        if self.basis is None and self.panels[i].V is not None:
+            self.basis = _view_basis(None, self.panels[i].V)
         self.update()
+
+    # compatibility with the first version: model on the left, shape on the right
+    @property
+    def shape(self):
+        return None if self.panels[1].V is None else (self.panels[1].V, self.panels[1].F)
 
     # -- mouse
     def mousePressEvent(self, ev):
@@ -141,7 +170,8 @@ class ShapeView(QWidget):
         self._drag = ev.position()
         self.azimuth = (self.azimuth - d.x() * 0.6) % 360
         self.elevation = float(np.clip(self.elevation + d.y() * 0.6, -89, 89))
-        self._model_img = self._shape_img = None
+        for p in self.panels:
+            p.img = None
         self.update()
 
     def mouseReleaseEvent(self, ev):
@@ -149,53 +179,45 @@ class ShapeView(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def resizeEvent(self, ev):
-        self._model_img = self._shape_img = None
+        for p in self.panels:
+            p.img = None
         super().resizeEvent(ev)
 
     # -- drawing
-    def _panels(self) -> tuple[QRectF, QRectF]:
-        w, h = self.width(), self.height() - 24
-        if self.model is None:
-            return None, QRectF(0, 0, w, h)
-        return QRectF(0, 0, w / 2, h), QRectF(w / 2, 0, w / 2, h)
-
-    def _layout(self, rect: QRectF, V: np.ndarray):
-        basis = self.basis if self.basis is not None else _view_basis(None, V)
-        centre = self._centre if self._centre is not None else V.mean(axis=0)
-        radius = self._radius if self._radius is not None else float(np.linalg.norm(V - centre, axis=1).max())
-        if self._centre is not None:
-            # the piece is aligned to the model: same centre and scale, so sizes compare directly
-            radius = max(radius, float(np.linalg.norm(V - centre, axis=1).max()))
-        scale = 0.46 * min(rect.width(), rect.height()) / max(radius, 1e-9)
-        return basis, centre, scale
-
-    def _image(self, rect: QRectF, mesh, rgb) -> QImage:
-        img = QImage(int(rect.width()), int(rect.height()), QImage.Format.Format_ARGB32_Premultiplied)
+    def _image(self, rect: QRectF, panel: _Panel) -> QImage:
+        img = QImage(max(1, int(rect.width())), max(1, int(rect.height())), QImage.Format.Format_ARGB32_Premultiplied)
         img.fill(Qt.GlobalColor.transparent)
-        if mesh is not None:
-            basis, centre, scale = self._layout(QRectF(0, 0, rect.width(), rect.height()), mesh[0])
-            render(img, QRectF(0, 0, rect.width(), rect.height()), mesh[0], mesh[1], basis, self.azimuth,
-                   self.elevation, scale, centre, rgb)
+        if panel.V is not None:
+            centre, radius = panel.frame
+            radius = max(radius, float(np.linalg.norm(panel.V - centre, axis=1).max()))
+            box = QRectF(0, 0, rect.width(), rect.height())
+            scale = 0.46 * min(box.width(), box.height()) / max(radius, 1e-9)
+            basis = self.basis if self.basis is not None else _view_basis(None, panel.V)
+            render(img, box, panel.V, panel.F, basis, self.azimuth, self.elevation, scale, centre, panel.C)
         return img
 
     def paintEvent(self, ev):
-        left, right = self._panels()
+        w, h = self.width(), self.height() - 24
+        rects = [QRectF(0, 0, w / 2, h), QRectF(w / 2, 0, w / 2, h)]
+        if self.panels[0].V is None and not self.panels[0].caption:
+            rects = [None, QRectF(0, 0, w, h)]
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("white"))
         p.setPen(QColor(80, 80, 80))
-        if left is not None:
-            if self._model_img is None:
-                self._model_img = self._image(left, self.model, MODEL_RGB)
-            p.drawImage(left.topLeft(), self._model_img)
-            p.drawText(QRectF(left.x(), left.bottom(), left.width(), 24), Qt.AlignmentFlag.AlignCenter,
-                       "Your model")
-        if self._shape_img is None:
-            self._shape_img = self._image(right, self.shape, SIM_RGB)
-        p.drawImage(right.topLeft(), self._shape_img)
-        label = "Closest crocheted shape so far (simulated, stuffed)" if self.shape is not None else \
-            "The first shapes are being tested…"
-        p.drawText(QRectF(right.x(), right.bottom(), right.width(), 24), Qt.AlignmentFlag.AlignCenter, label)
+        for rect, panel in zip(rects, self.panels):
+            if rect is None:
+                continue
+            if panel.img is None:
+                panel.img = self._image(rect, panel)
+            p.drawImage(rect.topLeft(), panel.img)
+            p.drawText(QRectF(rect.x(), rect.bottom(), rect.width(), 24), Qt.AlignmentFlag.AlignCenter,
+                       panel.caption)
         p.end()
+
+
+PIECE_RGB = [(230, 140, 100), (110, 160, 230), (120, 200, 120), (200, 120, 220), (240, 200, 80),
+             (230, 110, 110), (140, 220, 220), (180, 180, 90)]
+OTHER_RGB = (215, 215, 220)
 
 
 def closeness(score: float) -> str:
@@ -219,7 +241,7 @@ def duration(seconds: float) -> str:
 def describe(s: Snapshot) -> str:
     """One or two lines about how far along the search is, for someone who crochets."""
     parts = []
-    piece = f"{s.piece}: " if s.piece and "piece" in s.piece else ""
+    piece = f"{s.piece}: " if s.piece and "piece" in s.piece.lower() else ""
     if s.expected:
         parts.append(f"{piece}tested {s.sims} of up to {s.expected} possible patterns")
     else:
@@ -262,7 +284,9 @@ class LivePanel(QWidget):
         bar.addStretch(1)
         v.addLayout(bar)
         self._version = -1
-        self._model_id = None
+        self._left_key = None
+        self._basis_for = None
+        self._frame = None
 
     def reset(self) -> None:
         self.view.clear()
@@ -270,7 +294,9 @@ class LivePanel(QWidget):
         self.stop_btn.setEnabled(True)
         self.stop_btn.setText("Stop, this is good enough")
         self._version = -1
-        self._model_id = None
+        self._left_key = None
+        self._basis_for = None
+        self._frame = None
 
     def _stop(self) -> None:
         self.stop_btn.setEnabled(False)
@@ -278,11 +304,102 @@ class LivePanel(QWidget):
         self.stop_requested.emit()
 
     def show_snapshot(self, s: Snapshot) -> None:
-        mid = id(s.model[0]) if s.model is not None else None
-        if mid != self._model_id:
-            self._model_id = mid
-            self.view.set_model(s.model, s.axes)
+        view = self.view
+        left_key = (id(s.parts) if s.parts else None, s.current, id(s.model[0]) if s.model is not None else None)
+        if left_key != self._left_key:
+            self._left_key = left_key
+            if s.parts:
+                allV = np.vstack([V for V, _ in s.parts])
+                if view.basis is None or self._basis_for is not s.parts:
+                    view.set_basis(None, allV, upright=True)
+                    self._basis_for = s.parts
+                meshes = [(V, F, SIM_RGB if k in s.current else OTHER_RGB) for k, (V, F) in enumerate(s.parts)]
+                cap = (f"Your model in {len(s.parts)} pieces (coloured: being made now)" if s.current
+                       else f"Your model, cut into {len(s.parts)} pieces")
+                view.set_panel(0, meshes, cap)
+            elif s.model is not None:
+                if self._basis_for is not s.model[0]:
+                    view.set_basis(s.axes, s.model[0])
+                    self._basis_for = s.model[0]
+                view.set_panel(0, [(s.model[0], s.model[1], MODEL_RGB)], "Your model")
+            self._frame = None
+            if s.model is not None:
+                V = s.model[0]
+                c = V.mean(axis=0)
+                self._frame = (c, float(np.linalg.norm(V - c, axis=1).max()))
+            if s.version == self._version:  # the shape needs drawing in the new frame too
+                self._version = -1
         if s.version != self._version:
             self._version = s.version
-            self.view.set_shape(s.points, s.triangles)
+            if s.points is None:
+                view.set_panel(1, [], "The first shapes are being tested…", self._frame)
+            else:
+                view.set_panel(1, [(s.points, s.triangles, SIM_RGB)],
+                               "Closest crocheted shape so far (simulated, stuffed)", self._frame)
         self.info.setText(describe(s))
+
+
+def piece_list(split) -> str:
+    """The pieces in plain words, for the check before making the pattern."""
+    from collections import Counter
+
+    kinds = Counter(p.label.split(" (")[0] for p in split.pieces)
+    names = {"body": "body", "head": "head", "leg": "leg", "tail": "tail", "ear": "ear", "part": "other part"}
+    words = []
+    for k in ("body", "head", "leg", "tail", "ear", "part"):
+        n = kinds.get(k, 0)
+        if n:
+            words.append(f"{n} {names[k]}{'s' if n > 1 else ''}" if n > 1 else f"1 {names[k]}")
+    return ", ".join(words)
+
+
+class CheckPanel(QWidget):
+    """Shown before a pattern is made from a model file: the model as it is and as it will be
+    crocheted (rebuilt, in pieces), to approve or go back and change the settings."""
+
+    accepted = Signal()
+    rejected = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        intro = QLabel("This is how the model will be crocheted. Loose parts were joined, parts too thin to "
+                       "crochet were made fuller, and details smaller than a stitch were smoothed away. Each "
+                       "colour is one piece, crocheted on its own and sewn on. Drag to turn.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        self.view = ShapeView()
+        v.addWidget(self.view, 1)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        v.addWidget(self.info)
+        bar = QHBoxLayout()
+        self.ok_btn = QPushButton("Looks good: make the pattern")
+        self.back_btn = QPushButton("Change the settings")
+        for b in (self.ok_btn, self.back_btn):
+            b.setMinimumHeight(36)
+            bar.addWidget(b)
+        bar.addStretch(1)
+        v.addLayout(bar)
+        self.ok_btn.clicked.connect(self.accepted.emit)
+        self.back_btn.clicked.connect(self.rejected.emit)
+
+    def show_prepared(self, P) -> None:
+        self.view.clear()
+        Vb, Fb = P.before
+        self.view.set_basis(None, P.surf.V, upright=True)
+        self.view.set_panel(0, [(Vb, Fb, MODEL_RGB)], "The model as it is")
+        split = P.split
+        if split is None or len(split.pieces) <= 1:
+            self.view.set_panel(1, [(P.surf.V, P.surf.F, PIECE_RGB[0])], "Ready for crochet: one piece")
+            text = "It is crocheted in one piece."
+        else:
+            meshes = [(p.surf.V, p.surf.F, PIECE_RGB[k % len(PIECE_RGB)]) for k, p in enumerate(split.pieces)]
+            self.view.set_panel(1, meshes, f"Ready for crochet: {len(split.pieces)} pieces")
+            text = f"It is crocheted in {len(split.pieces)} pieces: {piece_list(split)}."
+        notes = [n for n in P.notes + (split.notes if split is not None else []) if n]
+        if notes:
+            text += "\n" + "\n".join(n[:1].upper() + n[1:] + ("" if n.endswith(".") else ".") for n in notes)
+        text += ("\nIf a part you want is missing or two parts should be one, go back and choose "
+                 "'Keep every detail' or 'Smooth strongly' under Prepare for crochet.")
+        self.info.setText(text)

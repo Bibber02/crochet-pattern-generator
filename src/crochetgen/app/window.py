@@ -4,6 +4,7 @@ look and save. The work runs on a background thread so the window stays responsi
 from __future__ import annotations
 
 import shutil
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, QUrl, Signal
@@ -25,11 +26,11 @@ class Worker(QObject):
     finished = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, fn, settings):
+    def __init__(self, fn, settings, watch: bool | None = None):
         super().__init__()
         self.fn, self.settings = fn, settings
         self.watch = None
-        if isinstance(settings, jobs.Settings3D):
+        if watch if watch is not None else isinstance(settings, jobs.Settings3D):
             from ..live import Watch
 
             self.watch = Watch(self.live.emit)
@@ -124,6 +125,7 @@ class MainWindow(QMainWindow):
         self.thread: QThread | None = None
         self.worker = None
         self._live_piece = None
+        self._prepared = None
 
         root = QWidget()
         lay = QHBoxLayout(root)
@@ -272,6 +274,13 @@ class MainWindow(QMainWindow):
         self.effort.addItems(list(jobs.EFFORTS))
         self.effort.setCurrentIndex(1)
         f.addRow("Accuracy", self.effort)
+        self.prepare3d = QComboBox()
+        self.prepare3d.addItems(list(jobs.PREPARE))
+        self.prepare3d.setToolTip("Before the pattern is made, the model is rebuilt the way it will be crocheted:\n"
+                                  "loose parts joined, parts too thin to crochet made fuller, tiny details\n"
+                                  "smoothed, and legs, tail and ears found as separate pieces. You see it first.")
+        f.addRow("Prepare for crochet", self.prepare3d)
+        self.src_model.toggled.connect(self.prepare3d.setEnabled)
         self.colors3d = QComboBox()
         self.colors3d.addItems(["As in the model", "One colour (ignore the model's colours)"]
                                + [f"{n} colours at most" for n in range(2, 9)])
@@ -404,6 +413,11 @@ class MainWindow(QMainWindow):
 
         self.live_panel = LivePanel()  # its tab is shown only while a 3D pattern is being made
         self.live_panel.stop_requested.connect(self.stop)
+        from .liveview import CheckPanel
+
+        self.check_panel = CheckPanel()  # shown when a model file has been prepared, to approve
+        self.check_panel.accepted.connect(self.make_from_check)
+        self.check_panel.rejected.connect(self.back_from_check)
         self.tabs.addTab(self.pattern_view, "Pattern")
         self.tabs.addTab(scroll, "Pictures")
         self.tabs.addTab(self.report_view, "Yarn and accuracy")
@@ -455,7 +469,8 @@ class MainWindow(QMainWindow):
         s = jobs.Settings3D(model=self.model.text() if self.src_model.isChecked() else None,
                             shape=jobs.SHAPES[self.shape.currentText()], height_cm=self.height3d.value(),
                             gauge=gauge, effort=jobs.EFFORTS[self.effort.currentText()], colors=colors,
-                            terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine)
+                            terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine,
+                            prepare=jobs.PREPARE[self.prepare3d.currentText()] if self.src_model.isChecked() else "off")
         return (jobs.run_3d, s), None
 
     def make(self):
@@ -465,11 +480,19 @@ class MainWindow(QMainWindow):
             return
         self._remember()
         fn, settings = job
+        self._close_check()
+        if isinstance(settings, jobs.Settings3D) and settings.model and settings.prepare != "off":
+            # first rebuild the model for crochet and show it, then make the pattern once approved
+            self._start(jobs.prepare_3d, settings, self.show_check, watch=False)
+            return
+        self._start(fn, settings, self.show_outcome)
+
+    def _start(self, fn, settings, done, watch: bool | None = None):
         self.make_btn.setEnabled(False)
         self.progress.setRange(0, 0)  # busy
         self.status.setText("Working… you can leave this window open.")
         self.thread = QThread()
-        self.worker = Worker(fn, settings)
+        self.worker = Worker(fn, settings, watch)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.status.setText)
@@ -478,11 +501,39 @@ class MainWindow(QMainWindow):
             self.tabs.insertTab(0, self.live_panel, "Watch it work")
             self.tabs.setCurrentIndex(0)
             self.worker.live.connect(self.show_live)
-        self.worker.finished.connect(self.show_outcome)
+        self.worker.finished.connect(done)
         self.worker.failed.connect(self.show_error)
         for sig in (self.worker.finished, self.worker.failed):
             sig.connect(self.thread.quit)
         self.thread.start()
+
+    def show_check(self, prepared):
+        """The model rebuilt for crochet, in its pieces: make the pattern from it, or go back."""
+        self._done()
+        self._prepared = (self.worker.settings, prepared)
+        self.check_panel.show_prepared(prepared)
+        self.tabs.insertTab(0, self.check_panel, "Check the model")
+        self.tabs.setCurrentIndex(0)
+        self.status.setText("Check how the model will be crocheted, then press 'Looks good: make the pattern'.")
+
+    def _close_check(self):
+        i = self.tabs.indexOf(self.check_panel)
+        if i >= 0:
+            self.tabs.removeTab(i)
+
+    def make_from_check(self):
+        if self._prepared is None:
+            return
+        settings, prepared = self._prepared
+        self._prepared = None
+        self._close_check()
+        self._start(partial(jobs.run_3d, prepared=prepared), settings, self.show_outcome, watch=True)
+
+    def back_from_check(self):
+        self._prepared = None
+        self._close_check()
+        self.tabs.setCurrentIndex(0)
+        self.status.setText("Change the settings on the left, then press 'Make the pattern' again.")
 
     def show_live(self, snap):
         if self.tabs.indexOf(self.live_panel) < 0:  # a late update after the job ended
@@ -578,7 +629,7 @@ class MainWindow(QMainWindow):
     def _widgets(self):
         return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
                 "style2d": self.style2d, "smooth2d": self.smooth2d,
-                "height3d": self.height3d, "effort": self.effort, "terms": self.terms, "hand": self.hand,
+                "height3d": self.height3d, "effort": self.effort, "prepare3d": self.prepare3d, "terms": self.terms, "hand": self.hand,
                 "st": self.st, "rw": self.rw, "own_swatch": self.own_swatch, "colors3d": self.colors3d,
                 "yarn_weight": self.yarn_weight, "fibre": self.fibre, "strands": self.strands, "hook": self.hook,
                 "ball_g": self.ball_g, "ball_m": self.ball_m, "use_mine": self.use_mine}

@@ -42,6 +42,8 @@ class Snapshot:
     axes: np.ndarray | None = None  # the model's main directions (longest first), for the view
     stopping: bool = False
     piece: str = ""
+    parts: list | None = None  # the whole model, as the pieces it is cut into: [(V, F)]
+    current: tuple = ()  # which of ``parts`` are being made now (two for a pair, e.g. legs)
     version: int = 0  # changes when the shape changes
 
     @property
@@ -110,6 +112,18 @@ def begin(*, model=None, axes=None, piece: str = "") -> None:
     """A new piece (or a new search): forget the previous best shape."""
     if _watch is not None:
         _watch.begin(model=model, axes=axes, piece=piece)
+
+
+def show_parts(parts, labels=None) -> None:
+    """The model is made in these pieces ([(V, F)], in the model's frame)."""
+    if _watch is not None:
+        _watch.show_parts(parts)
+
+
+def working_on(current, text: str) -> None:
+    """Now making the pieces ``current`` (indices into the parts), described by ``text``."""
+    if _watch is not None:
+        _watch.working_on(current, text)
 
 
 def expect(more: int) -> None:
@@ -240,13 +254,26 @@ class Watch:
             self._take(msg)
 
     # -- collecting
+    def show_parts(self, parts) -> None:
+        with self._lock:
+            self.snap.parts = [(np.asarray(V, float), np.asarray(F, np.int64)) for V, F in parts]
+            self.snap.current = ()
+        self._emit(force=True)
+
+    def working_on(self, current, text: str) -> None:
+        with self._lock:
+            self.snap.current = tuple(int(i) for i in current)
+            self.snap.piece = text
+        self._emit(force=True)
+
     def begin(self, *, model=None, axes=None, piece="") -> None:
         with self._lock:
             s = self.snap
             s.score = s.points = s.triangles = None
             s.model = model
             s.axes = axes
-            s.piece = piece
+            if not s.parts:  # with parts, the piece is named by working_on
+                s.piece = piece
             s.sims = 0
             s.expected = 0
             s.version += 1

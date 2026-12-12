@@ -111,10 +111,14 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
     join_of = {j.child: j for j in split.joins}
     results: list[PieceResult] = []
     letter_of: dict[int, str] = {}
+    from . import live
+
+    live.show_parts([(p.surf.V, p.surf.F) for p in split.pieces])
     for n, g in enumerate(groups):
         letter = chr(ord("A") + n)
         p = split.pieces[g[0]]
         label = p.label if len(g) == 1 else _pair_label(split, g)
+        live.working_on(g, f"Piece {letter} of {len(groups)} ({label}{', made ' + str(len(g)) + ' times' if len(g) > 1 else ''})")
         say(f"piece {letter} ({label}){' x' + str(len(g)) if len(g) > 1 else ''}: {len(p.surf.V)} points")
         from .make3d import color_cost, color_seeds
 
@@ -167,6 +171,10 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
 
 def _pair_label(split: Split, g: list[int]) -> str:
     labels = [split.pieces[i].label for i in g]
+    kinds = {lab.split(" (")[0] for lab in labels}
+    if len(kinds) == 1 and (kind := kinds.pop()) != "part":  # e.g. two legs: "front legs"
+        common = [w for w in ("front", "back") if all(w in lab for lab in labels)]
+        return " ".join(common + [f"{kind}s"])
     words = set()
     for lab in labels:
         words |= set(lab.removeprefix("part (").removesuffix(")").split(", "))

@@ -23,6 +23,17 @@ from .mesh3d import Surface
 K_CTRL = 8
 
 
+class _Seen:
+    """What the cache keeps of a pattern that is not the best: its score and the settings that
+    made it. A full result holds the whole simulation (several MB on a large model), and a
+    search keeps hundreds, once per processor core."""
+
+    __slots__ = ("fit", "state", "counts")
+
+    def __init__(self, res):
+        self.fit, self.state, self.counts = res.fit, res.state, res.counts
+
+
 class Objective:
     def __init__(self, target: GeoTarget, *, step: int, spacing: str, name: str = "x", terms=None,
                  target_strain: float = 0.05, compression: float = 0.5):
@@ -49,21 +60,27 @@ class Objective:
             if getattr(p, "theta", None) is not None:
                 th = p.theta
                 res.state = (CTRL_U, np.exp(th[:K_CTRL]), float(np.exp(np.clip(th[K_CTRL], -0.4, 0.4))))
-            self.cache[key] = res
             self.sims += 1
-            if self.best is None or res.fit.score < self.best.fit.score:
-                self.best = res
+            self._keep(key, res)
             self.trace.append(self.best.fit.score)
         return self.cache[key].fit.score
 
     def add(self, res: GeoResult, sims: int) -> None:
         """Count a result found by another method (e.g. the rule) against this objective."""
-        self.cache[plan_key(res.plan)] = res
         for _ in range(sims):
             self.sims += 1
             self.trace.append(min(self.best.fit.score if self.best else np.inf, res.fit.score))
+        self._keep(plan_key(res.plan), res)
+
+    def _keep(self, key, res: GeoResult) -> None:
+        """Only the best result is kept whole; the others shrink to their score and settings."""
         if self.best is None or res.fit.score < self.best.fit.score:
+            if self.best is not None:
+                self.cache[plan_key(self.best.plan)] = _Seen(self.best)
             self.best = res
+            self.cache[key] = res
+        else:
+            self.cache[key] = _Seen(res)
 
 
 # ------------------------------------------------------------------ parameters <-> plan

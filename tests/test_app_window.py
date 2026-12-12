@@ -196,3 +196,47 @@ def test_stop_keeps_the_closest_so_far(win, qapp, tmp_path, monkeypatch):
     assert win.report_view.toPlainText().startswith("Stopped early")
     assert win.pattern_view.toPlainText().strip()
     assert "Stopped early" in win.status.text()
+
+
+def test_model_is_checked_before_the_pattern(win, qapp, tmp_path, monkeypatch):
+    """A model file is first rebuilt for crochet and shown in its pieces; the pattern is made
+    once the person approves, and the live view then shows which piece is being made."""
+    from tests.test_prepare import _animal
+
+    real = jobs.run_3d
+    snaps = []
+    monkeypatch.setattr(jobs, "run_3d", lambda s, log=None, watch=None, prepared=None: real(
+        s, tmp_path / "job", log, jobs=1, watch=watch, prepared=prepared))
+    win.kind_3d.setChecked(True)
+    win.src_model.setChecked(True)
+    win.model.setText(_animal(tmp_path / "animal.stl"))
+    win.effort.setCurrentIndex(0)
+    win.height3d.setValue(10)
+    win.prepare3d.setCurrentIndex(0)  # smooth tiny details
+    win.make()
+    _wait(qapp, lambda: win.tabs.indexOf(win.check_panel) >= 0, 120)
+    assert win.tabs.tabText(0) == "Check the model" and win.make_btn.isEnabled()
+    assert "5 pieces" in win.check_panel.info.text() or "6 pieces" in win.check_panel.info.text()
+    assert "4 legs" in win.check_panel.info.text()
+    win.check_panel.grab()
+    orig = win.live_panel.show_snapshot
+    monkeypatch.setattr(win.live_panel, "show_snapshot", lambda s: (snaps.append(s), orig(s)))
+    win.check_panel.ok_btn.click()
+    assert win.tabs.indexOf(win.check_panel) < 0 and win.tabs.tabText(0) == "Watch it work"
+    _wait(qapp, lambda: win.make_btn.isEnabled(), 600)
+    assert win.outcome is not None and "piece" in win.outcome.report.lower()
+    assert any(s.parts and s.current for s in snaps)  # it showed the pieces, and which one it made
+    assert any(s.piece.startswith("Piece ") for s in snaps)
+
+
+def test_going_back_from_the_check(win, qapp, tmp_path):
+    from tests.test_prepare import _animal
+
+    win.kind_3d.setChecked(True)
+    win.src_model.setChecked(True)
+    win.model.setText(_animal(tmp_path / "animal.stl"))
+    win.make()
+    _wait(qapp, lambda: win.tabs.indexOf(win.check_panel) >= 0, 120)
+    win.check_panel.back_btn.click()
+    assert win.tabs.indexOf(win.check_panel) < 0 and win.outcome is None
+    assert "again" in win.status.text()
