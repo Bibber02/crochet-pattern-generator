@@ -98,8 +98,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="left-handed crochet mirrors the piece: matters for lopsided 3D models")
     m.add_argument("--iterations", type=int, default=10, help="simulate-and-refine passes (more = slower, better)")
     m.add_argument("--effort", choices=["quick", "normal", "thorough"], default="normal",
-                   help="3D model: how hard to search (start points, optimizer budget). quick usually "
-                        "under a minute, normal a minute or two, thorough several minutes")
+                   help="3D model: how hard to search (start points, optimizer budget). quick takes "
+                        "a minute or two, normal 1 to 6 minutes (longer for a big toy), thorough 3 to 4 times that")
     m.add_argument("--stitches", choices=["sc", "mixed"], default="sc",
                    help="3D model: mixed lets the optimizer use taller stitches (hdc, dc) where they help")
     m.add_argument("--pieces", choices=["auto", "split", "one"], default="auto",

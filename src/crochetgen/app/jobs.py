@@ -20,8 +20,8 @@ TECHNIQUES = {
     "Filet (lace picture, one colour)": "filet",
 }
 STYLES = {"Drawing, cartoon or logo": "drawing", "Photo or painting": "photo"}
-EFFORTS = {"Quick (usually under a minute)": "quick", "Normal (a minute or two)": "normal",
-           "Thorough (several minutes)": "thorough"}
+EFFORTS = {"Quick (a minute or two)": "quick", "Normal (1 to 6 minutes)": "normal",
+           "Thorough (4 minutes or longer)": "thorough"}
 STITCH_SIZES = {"Medium (recommended)": "medium", "Small: closer to the model, more work": "small",
                 "Big: quick to make, less detail": "big"}
 PREPARE = {"Smooth away tiny details (recommended)": "some", "Keep every detail": "none",

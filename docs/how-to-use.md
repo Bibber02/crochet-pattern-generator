@@ -71,7 +71,7 @@ The window has five steps on the left.
   choose your own yarn or hook in step 3, that decides the stitch size and this setting is
   switched off.
 - **Accuracy** (amigurumi): how long the app searches for the closest pattern. *Normal*
-  takes a minute or two. *Thorough* takes several minutes and tries harder.
+  takes 1 to 6 minutes, longer for a bigger toy. *Thorough* takes 3 to 4 times as long and is rarely visibly better.
 - **Prepare for crochet** (3D model files): models from the internet are made for screens
   and 3D printers, not yarn. They often come in loose or overlapping parts (paws floating
   just under the legs, a head pushed into a body) and have details far smaller than a
