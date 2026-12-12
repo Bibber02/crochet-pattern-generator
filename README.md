@@ -224,6 +224,39 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   (`--selftest FOLDER`) on each before uploading
 - Headless tests for the jobs and the window (`tests/test_app*.py`)
 
+## Colours that look right, and smooth edges (2D)
+
+- **Small distinct colours are kept.** Plain k-means minimises squared error per stitch,
+  so a big shaded sky gets three blues while a small red cape disappears into a muddy
+  brown. Colours are now chosen from many small clusters, each weighed by the square root
+  of its area and by how *different* it is (hue counts 1.5 times; near-blacks count as one,
+  using OKLab lightness with a toe). The same scoring picks from your own yarn list
+  (`chart2d.salient_palette`)
+- **No invented outline colours.** A stitch half black outline and half grey averages to
+  a dark grey whose nearest yarn may be a red that is nowhere there. In drawing style a
+  stitch only takes a colour that is nearest for at least a quarter of its part of the
+  picture; among those its average decides (`chart2d.assign_cells`)
+- **Outlines one stitch wide.** In drawing style dark ink lines are found at the
+  picture's own resolution (a morphological closing paints over features thinner than
+  a stitch and a half; what got lighter is line), drawn along their middle as a line
+  about one stitch wide in one yarn, and painted over before the other colours are
+  chosen, so they neither vanish nor turn the areas next to them muddy
+  (`chart2d.find_outlines`, `chart2d.thin`). Tried and not kept: edge-preserving
+  (bilateral) smoothing before reducing colours, which changed little
+- **Two picture styles**, `--style drawing` (default; the two points above) and
+  `--style photo` (colours follow the shading, each stitch takes its average colour)
+- **Smooth edges** for graphgan, `--smooth-edges`: rows of hdc where some stitches along
+  outlines are dc (a third of a row taller) or sc (a third shorter), so colour boundaries
+  can sit between rows, as in the wave stitch. Each column's boundaries stay within a
+  third of a row of level, so the fabric stays flat; side, top and bottom edges stay
+  straight and every row keeps its stitch count. A small dynamic programme per column
+  picks the heights; the chart draws stitches at their real heights and marks them, and
+  the report gives how much closer the outline gets (`crochetgen/edges2d.py`)
+
+```
+crochetgen chart card.jpg --stitches 60 --colors 6 --style drawing --smooth-edges --out out/
+```
+
 ## Yarn, hook and amounts
 
 Settings in a crocheter's own terms instead of gauge numbers (`crochetgen/yarn.py`):

@@ -49,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--gauge", help="stitches x rows per 10 cm from your swatch, e.g. 16x18 (C2C: tiles)")
     g.add_argument("--colors", type=int, default=6, help="number of colours (with --yarns: how many to pick)")
     g.add_argument("--yarns", type=Path, help="text file, one yarn per line: 'Name #rrggbb'")
+    g.add_argument("--style", choices=["drawing", "photo"], default="drawing",
+                   help="drawing (default): keep every distinct colour, crisp outlines; "
+                        "photo: colours follow the shading, soft edges")
+    g.add_argument("--smooth-edges", action="store_true",
+                   help="graphgan: rows of hdc with taller dc and shorter sc along outlines")
     g.add_argument("--min-patch", type=int, default=2, help="merge colour patches smaller than this")
     g.add_argument("--min-run", type=int, default=1, help="merge runs within a row shorter than this")
     g.add_argument("--max-colors-per-row", type=int, help="tapestry default 3 (carried strands)")
@@ -188,7 +193,8 @@ def _chart(a) -> int:
             min_patch=a.min_patch, min_run=a.min_run, max_colors_per_row=a.max_colors_per_row,
             max_changes_per_row=a.max_changes_per_row, hand=Hand(a.hand),
             corner=Corner(a.corner) if a.corner else None, terms=Terms(a.terms), name=a.name,
-            yarn=yarn, lean=a.lean, invert=a.invert, out_dir=a.out, pdf=not a.no_pdf, yarn_setup=_yarn_setup(a),
+            yarn=yarn, lean=a.lean, invert=a.invert, style=a.style, smooth_edges=a.smooth_edges,
+            out_dir=a.out, pdf=not a.no_pdf, yarn_setup=_yarn_setup(a),
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

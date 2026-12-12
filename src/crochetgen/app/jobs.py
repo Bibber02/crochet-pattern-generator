@@ -19,6 +19,7 @@ TECHNIQUES = {
     "Tapestry in the round (hats, baskets)": "tapestry-round",
     "Filet (lace picture, one colour)": "filet",
 }
+STYLES = {"Drawing, cartoon or logo": "drawing", "Photo or painting": "photo"}
 EFFORTS = {"Fast (about a minute)": "quick", "Normal (a few minutes)": "normal",
            "Best (can take much longer)": "thorough"}
 SHAPES = {"Ball": "sphere", "Egg": "egg", "Oval (ellipsoid)": "ellipsoid", "Cone": "cone", "Cylinder": "cylinder"}
@@ -51,6 +52,8 @@ class Settings2D:
     gauge: tuple[float, float] | None = None  # stitches, rows per 10 cm; None = the technique's default
     terms: str = "US"
     hand: str = "right"
+    style: str = "drawing"  # or "photo": see chart2d.PictureStyle
+    smooth_edges: bool = False  # graphgan only: hdc rows with dc and sc along outlines
     yarn: object = None  # yarn.YarnSetup: yarn, hook and amounts; None = the old gauge defaults
     my_colors: list[tuple[str, str]] | None = None  # (name, #rrggbb) of the crocheter's yarns
 
@@ -130,6 +133,7 @@ def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
     say("Reading the picture and choosing colours")
     res = make_2d(s.picture, s.technique, gauge=_gauge(s.gauge), width_cm=s.width_cm, n_colors=s.colors,
                   yarns=_yarns(s.yarns_file, s.my_colors), hand=Hand(s.hand), terms=Terms(s.terms),
+                  style=s.style, smooth_edges=s.smooth_edges and s.technique == "graphgan",
                   name=Path(s.picture).stem, yarn_setup=s.yarn, out_dir=folder)
     say("Done")
     return _collect(folder, res.pattern_text, res.report, res.problems)

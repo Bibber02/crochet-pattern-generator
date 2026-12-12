@@ -217,6 +217,17 @@ class MainWindow(QMainWindow):
         self.colors2d.setValue(6)
         self.colors2d.setSuffix(" colours at most")
         f.addRow("Colours", self.colors2d)
+        self.style2d = QComboBox()
+        self.style2d.addItems(list(jobs.STYLES))
+        self.style2d.setToolTip("Drawing: every clearly different colour gets a yarn and outlines stay crisp.\n"
+                                "Photo: colours follow the shading and edges stay soft.")
+        f.addRow("Picture is a", self.style2d)
+        self.smooth2d = QCheckBox("Smooth edges with taller and shorter stitches (graphgan)")
+        self.smooth2d.setToolTip("Rows of hdc; along outlines some stitches are dc (taller) or sc (shorter)\n"
+                                 "so curves and slopes look less like stairs. The chart marks them.")
+        self.technique.currentTextChanged.connect(
+            lambda t: self.smooth2d.setEnabled(jobs.TECHNIQUES.get(t) == "graphgan"))
+        f.addRow("Edges", self.smooth2d)
         return w
 
     def _page_3d(self) -> QWidget:
@@ -415,7 +426,9 @@ class MainWindow(QMainWindow):
                 return None, "Choose a picture first."
             s = jobs.Settings2D(picture=self.picture.text(), technique=jobs.TECHNIQUES[self.technique.currentText()],
                                 width_cm=self.width2d.value(), colors=self.colors2d.value(), gauge=gauge,
-                                terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine)
+                                terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine,
+                                style=jobs.STYLES[self.style2d.currentText()],
+                                smooth_edges=self.smooth2d.isChecked() and self.smooth2d.isEnabled())
             return (jobs.run_2d, s), None
         if self.src_model.isChecked() and not self.model.text():
             return None, "Choose a 3D model file first (or pick a simple shape)."
@@ -518,6 +531,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- remembering settings
     def _widgets(self):
         return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
+                "style2d": self.style2d, "smooth2d": self.smooth2d,
                 "height3d": self.height3d, "effort": self.effort, "terms": self.terms, "hand": self.hand,
                 "st": self.st, "rw": self.rw, "own_swatch": self.own_swatch, "colors3d": self.colors3d,
                 "yarn_weight": self.yarn_weight, "fibre": self.fibre, "strands": self.strands, "hook": self.hook,

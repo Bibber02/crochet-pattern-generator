@@ -41,14 +41,24 @@ def graphgan_rows(chart: Chart, hand: Hand = Hand.RIGHT) -> list[list[str]]:
     return out
 
 
+def _worked_order(rows_bottom_first, hand: Hand) -> list[list]:
+    out = []
+    for i, row in enumerate(rows_bottom_first):
+        right_to_left = (i % 2 == 0) == (hand is Hand.RIGHT)
+        out.append(list(row[::-1] if right_to_left else row))
+    return out
+
+
 def graphgan_pattern(chart: Chart, hand: Hand = Hand.RIGHT, terms: Terms = Terms.US,
                      name: str = "Graphgan") -> Pattern:
+    """Rows of sc; with smooth edges (``chart.edge_offsets``) rows of hdc with some sc and dc."""
     rows = [Row(RowKind.CHAIN, chain=chart.cols)]
-    for worked in graphgan_rows(chart, hand):
+    stitches = _worked_order(chart.stitch_keys()[::-1], hand)
+    for worked, kinds in zip(graphgan_rows(chart, hand), stitches):
         tokens, prev = [], None
-        for j, letter in enumerate(worked):
+        for j, (letter, kind) in enumerate(zip(worked, kinds)):
             # Name the colour at the start of every row and at every change.
-            tokens.append(("sc", letter if (j == 0 or letter != prev) else None))
+            tokens.append((str(kind), letter if (j == 0 or letter != prev) else None))
             prev = letter
         rows.append(Row(RowKind.ROW, compress(tokens), chart.cols))
     return Pattern(rows, name=name, terms=terms, colors={p.letter: p.name for p in chart.palette})

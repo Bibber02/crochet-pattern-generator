@@ -49,7 +49,7 @@ def chart_image(chart: Chart, *, cell_w: int = 18, square: bool = False,
     font = ImageFont.load_default(size=max(9, min(cw, ch) - 6))
     small = ImageFont.load_default(size=11)
     margin, top = 40, (30 if title else 8) + 16
-    key_h = (22 * len(chart.palette) + 16) if key else 0
+    key_h = (22 * (len(chart.palette) + chart.smooth_edges) + 16) if key else 0
     W = margin * 2 + nc * cw
     H = top + nr * ch + 28 + key_h
     im = Image.new("RGB", (W, H), "white")
@@ -57,21 +57,27 @@ def chart_image(chart: Chart, *, cell_w: int = 18, square: bool = False,
     if title:
         d.text((margin, 6), title, fill=INK, font=ImageFont.load_default(size=14))
     letters = chart.letters()
+    y_of = _boundary_y(chart, r0, ch, top, nr)
+    stitches = chart.stitch_keys() if chart.smooth_edges else None
     for r in range(r0, r1):
         for c in range(c0, c1):
             p = chart.palette[chart.grid[r, c]]
-            x, y = margin + (c - c0) * cw, top + (r - r0) * ch
-            d.rectangle([x, y, x + cw, y + ch], fill=p.rgb)
+            x = margin + (c - c0) * cw
+            y, y2 = y_of(r, c), y_of(r + 1, c)
+            d.rectangle([x, y, x + cw, y2], fill=p.rgb)
             if show_letters and min(cw, ch) >= 14:
-                d.text((x + cw / 2, y + ch / 2), letters[r, c], fill=_ink_on(p.rgb), font=font, anchor="mm")
+                d.text((x + cw / 2, (y + y2) / 2), letters[r, c], fill=_ink_on(p.rgb), font=font, anchor="mm")
+            if stitches is not None and stitches[r, c] != "hdc":
+                _height_mark(d, x, y, y2, cw, stitches[r, c] == "dc", _ink_on(p.rgb))
     for c in range(c0, c1 + 1):
         x = margin + (c - c0) * cw
         bold = (chart.cols - c) % 10 == 0
         d.line([x, top, x, top + nr * ch], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
     for r in range(r0, r1 + 1):
-        y = top + (r - r0) * ch
         bold = (chart.rows - r) % 10 == 0
-        d.line([margin, y, margin + nc * cw, y], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
+        for c in range(c0, c1):  # one segment per stitch: with smooth edges boundaries step
+            x, y = margin + (c - c0) * cw, y_of(r, c)
+            d.line([x, y, x + cw, y], fill=GRID_BOLD if bold else GRID, width=2 if bold else 1)
 
     if c2c_corner:
         _c2c_labels(d, chart, c2c_corner, r0, r1, c0, c1, margin, top, cw, ch, small)
@@ -89,6 +95,12 @@ def chart_image(chart: Chart, *, cell_w: int = 18, square: bool = False,
                 d.text((margin + (c - c0) * cw + cw / 2, top + nr * ch + 4), str(n), fill=INK, font=small, anchor="mt")
     if key:
         y = top + nr * ch + 24
+        if stitches is not None:
+            _height_mark(d, margin, y, y + 16, 16, True, INK)
+            _height_mark(d, margin + 150, y, y + 16, 16, False, INK)
+            d.text((margin + 22, y + 8), "dc (taller)", fill=INK, font=small, anchor="lm")
+            d.text((margin + 172, y + 8), "sc (shorter)     unmarked: hdc", fill=INK, font=small, anchor="lm")
+            y += 22
         counts = chart.counts()
         for p in chart.palette:
             d.rectangle([margin, y, margin + 16, y + 16], fill=p.rgb, outline=INK)
@@ -96,6 +108,27 @@ def chart_image(chart: Chart, *, cell_w: int = 18, square: bool = False,
             d.text((margin + 24, y + 8), f"{p.letter}  {label}  ({counts[p.letter]})", fill=INK, font=small, anchor="lm")
             y += 22
     return im
+
+
+def _boundary_y(chart: Chart, r0: int, ch: float, top: float, nr: int):
+    """y of the top edge of picture row r in column c (r = rows is the bottom edge). With
+    smooth edges boundaries move by thirds of a row; kept inside this window's band."""
+    off = chart.edge_offsets
+
+    def y_of(r: int, c: int) -> float:
+        y = top + (r - r0) * ch
+        if off is not None:
+            y -= off[chart.rows - r, c] * ch / 3
+        return min(max(y, top), top + nr * ch)
+    return y_of
+
+
+def _height_mark(d, x, y, y2, cw, taller: bool, ink) -> None:
+    """Small triangle in the cell corner: up for a taller stitch (dc), down for a shorter (sc)."""
+    s = max(3, min(cw, y2 - y) * 0.3)
+    x0, yb = x + 2, y2 - 2
+    pts = [(x0, yb), (x0 + s, yb), (x0 + s / 2, yb - s)] if taller else [(x0, yb - s), (x0 + s, yb - s), (x0 + s / 2, yb)]
+    d.polygon(pts, fill=ink)
 
 
 def _c2c_labels(d, chart, corner, r0, r1, c0, c1, margin, top, cw, ch, font):
@@ -145,7 +178,16 @@ def render_svg(chart: Chart, path: str | Path, *, cell_w: float = 10.0, square: 
     W, H = chart.cols * cw, chart.rows * ch
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W:.2f} {H:.2f}" '
              f'width="{W:.0f}" height="{H:.0f}" shape-rendering="crispEdges">']
+    off = chart.edge_offsets
     for r in range(chart.rows):
+        if off is not None:  # boundaries step by thirds of a row: one rect per stitch
+            for c in range(chart.cols):
+                p = chart.palette[chart.grid[r, c]]
+                y = r * ch - off[chart.rows - r, c] * ch / 3
+                y2 = (r + 1) * ch - off[chart.rows - r - 1, c] * ch / 3
+                parts.append(f'<rect x="{c * cw:.2f}" y="{y:.2f}" width="{cw:.2f}" height="{y2 - y:.2f}" '
+                             f'fill="{p.hex}"><title>{p.letter}</title></rect>')
+            continue
         # merge horizontal runs into one rect each to keep files small
         row = chart.grid[r]
         starts = np.flatnonzero(np.r_[True, row[1:] != row[:-1]])
@@ -159,6 +201,11 @@ def render_svg(chart: Chart, path: str | Path, *, cell_w: float = 10.0, square: 
         parts.append(f'<line x1="{c * cw:.2f}" y1="0" x2="{c * cw:.2f}" y2="{H:.2f}" stroke="#333" stroke-width="{sw}"/>')
     for r in range(chart.rows + 1):
         sw = 0.6 if (chart.rows - r) % 10 == 0 else 0.2
-        parts.append(f'<line x1="0" y1="{r * ch:.2f}" x2="{W:.2f}" y2="{r * ch:.2f}" stroke="#333" stroke-width="{sw}"/>')
+        if off is None:
+            parts.append(f'<line x1="0" y1="{r * ch:.2f}" x2="{W:.2f}" y2="{r * ch:.2f}" stroke="#333" stroke-width="{sw}"/>')
+            continue
+        ys = r * ch - off[chart.rows - r] * ch / 3
+        pts = " ".join(f"{c * cw:.2f},{ys[c]:.2f} {(c + 1) * cw:.2f},{ys[c]:.2f}" for c in range(chart.cols))
+        parts.append(f'<polyline points="{pts}" fill="none" stroke="#333" stroke-width="{sw}"/>')
     parts.append("</svg>")
     Path(path).write_text("\n".join(parts), encoding="utf-8")
