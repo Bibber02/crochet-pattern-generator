@@ -316,3 +316,13 @@ def test_a_box_and_its_corners_are_one_piece():
     s = _remeshed(m)
     assert all_limbs(s, voxelize(np.asarray(m.vertices, float), np.asarray(m.faces), 0.1, gap=0.1), G) == []
     assert not needs_split(s, G)
+
+
+def test_no_more_stitches_at_the_end_than_a_flat_circle_has():
+    """Where a body ends in a ridge instead of a point, the distance lines there are long and narrow.
+    Crocheted, the end is round, and stitches that do not fit fold up."""
+    from crochetgen.geodesic3d import plausible
+
+    c = np.array([5.2, 9.5, 13, 16.1, 19.4, 22.9, 26.6, 30.1, 30, 29.9, 26.3, 22.4, 18, 12.6])
+    assert plausible([6, 12, 12, 18, 18, 24, 30, 30, 30, 30, 30, 18, 18, 12], c, 6, closed=True)[-3:] == [18, 12, 6]
+    assert plausible([6, 10, 13, 16, 19, 23, 27, 30, 30, 30, 26, 24, 20, 14], c, 1, closed=True)[-3:] == [19, 13, 7]

@@ -282,7 +282,8 @@ COUNT_BAND = (0.7, 1.25)
 def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, closed: bool = False) -> list[int]:
     """Clamp counts to ``COUNT_BAND`` times the circumference (the first rounds may always
     make 6 and 12), keeping multiples of ``step`` and at most doubling or halving per round.
-    ``closed``: the last rounds are pulled shut, where fabric to spare shows as a star of folds."""
+    ``closed``: the last rounds are pulled shut, where fabric to spare shows as a star of folds. A
+    flat circle has 2 pi k stitches k rounds from its middle, and there is no room for more."""
     lo_f, hi_f = COUNT_BAND
     n = list(counts)
     q = max(step, 1)
@@ -294,11 +295,17 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, close
             hi = max(int(np.ceil(hi_f * c)), 12 if i == 1 else 0, lo)
             if closed and i >= len(n) - 2:
                 hi = max(6 if i == len(n) - 1 else 12, int(round(c)), lo)
+            if closed and i >= len(n) - 3:
+                hi = min(hi, int(round(2 * np.pi * (len(n) - i))))
+                lo = min(lo, hi)
         else:  # multiples of q: those within 20% of the circumference, else the nearest one
             lo, hi = int(np.ceil(0.8 * c / q)) * q, int(np.floor(1.2 * c / q)) * q
             if lo > hi:
                 lo = hi = max(q, int(round(c / q)) * q)
             lo, hi = max(lo, q), max(hi, q, 12 if i == 1 else 0)
+            if closed and i >= len(n) - 3:
+                hi = min(hi, max(q, 6 * (len(n) - i) // q * q))
+                lo = min(lo, hi)
         n[i] = int(min(max(n[i], lo), hi))
     # a dip or bump in the counts that the model's own circumference does not have is an
     # artefact of the search (the simulator lets it pass): level it out

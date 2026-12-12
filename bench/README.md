@@ -126,14 +126,17 @@ still has to be measured on real test pieces.
 The studies above looked at one piece at a time. This one asks how the finished toy compares with
 the model, with every piece simulated, stuffed and sewn on (`crochetgen/finish3d.py`). The distance
 is measured both ways, over the surface that can be seen, against the file's own shape. Two models
-at 10 cm, `--effort normal`, recommended yarn, the same 8-core computer:
+at 10 cm (one at 30 cm too), `--effort normal`, recommended yarn, the same 8-core computer (the
+v0.12 times at 10 cm are from when it did nothing else; busy, it took up to twice as long):
 
 | | stitches | pieces | time | mean distance | nine tenths within |
 |---|---|---|---|---|---|
 | cat (a downloaded model), v0.11 | 460 | 6 | 771 s | 1.4 mm | 2.7 mm |
-| cat, v0.12 | 928 | 9 | 69 s | 0.8 mm | 1.6 mm |
+| cat, v0.12 | 918 | 9 | 69 s | 0.9 mm | 1.7 mm |
 | teddy (`examples/make_models.py`), v0.11 | 924 | 5 | 279 s | 2.6 mm | 5.8 mm |
-| teddy, v0.12 | 1182 | 8 | 98 s | 0.6 mm | 1.3 mm |
+| teddy, v0.12 | 1177 | 8 | 98 s | 0.6 mm | 1.3 mm |
+| cat at 30 cm, v0.11 | 1056 | 9 | 465 s | 4.3 mm | 9.3 mm |
+| cat at 30 cm, v0.12 | 2461 | 9 | 222 s | 2.4 mm | 5.1 mm |
 
 What made the difference:
 
@@ -162,7 +165,10 @@ What made the difference:
   came out between 0.015 and 0.018 depending on small changes elsewhere, and is now at 0.014; the
   cat's did not change. It costs the teddy about 20 seconds
 - **Closing the end.** The search liked to leave 10 stitches in the last round where 6 fit: the
-  spare fabric folded into a star. The last two rounds may now not be wider than the model there
+  spare fabric folded into a star. The last two rounds may now not be wider than the model there, and
+  the last three never have more stitches than a flat circle has room for (6, 13, 19): where a body
+  ends in a ridge, the model's own lines are longer than that. At 30 cm this took away the folds on
+  the cat's chest at no cost; at 10 cm it cost the cat 0.06 mm
 
 What is left: flat parts (a cat's tail, thin legs) round out when they are stuffed, which no stitch
 count can prevent, and pointed ears come out round at three rounds tall. An arm that hangs down
