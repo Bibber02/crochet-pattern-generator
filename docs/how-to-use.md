@@ -39,6 +39,11 @@ The window has three steps on the left.
   `.stl`, `.obj`, `.ply`, `.glb` or `.gltf`. Many free models are on sites like
   Thingiverse or Printables. For amigurumi you can also pick a **simple shape**
   (a ball, an egg, a cone…).
+  A model doesn't need to be perfect: holes, gaps and overlapping parts (a head
+  pushed into a body) are closed automatically, so you don't need a 3D program
+  like Blender first. If a big part of the model was missing, the app fills it in
+  as best it can and shows a message, because the shape there is a guess. Look at
+  the comparison picture to check it.
 - **Kind** (flat patterns): how the picture is crocheted. *Graphgan* has one
   square per stitch. *Corner to corner* is worked in small tiles from one corner.
   *Tapestry* carries the other colours inside the stitches. *Filet* is lace in one
@@ -77,6 +82,6 @@ Saving never overwrites an earlier pattern.
 ## If something goes wrong
 
 - A message box explains what happened in plain words, for example that the model
-  has holes, or that the picture could not be read. Fix the file or pick another, and
-  press the button again.
+  does not enclose any space (a flat sheet), or that the picture could not be read.
+  Fix the file or pick another, and press the button again.
 - The app remembers your settings for next time.

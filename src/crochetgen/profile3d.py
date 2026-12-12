@@ -186,7 +186,10 @@ def profile_from_mesh(path: str | Path, *, axis: str = "auto", slices: int = 160
         raise ValueError("could not read a triangle mesh from the file")
     warnings = []
     if not mesh.is_watertight:
-        warnings.append("the mesh has holes; radii near them may be off")
+        from .mesh3d import closed_mesh
+
+        mesh, notes = closed_mesh(mesh)
+        warnings += notes
     verts = np.asarray(mesh.vertices, dtype=float)
     faces = np.asarray(mesh.faces)
     centre = np.asarray(mesh.centroid if mesh.is_watertight else verts.mean(axis=0))

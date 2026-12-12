@@ -88,6 +88,11 @@ _CAPTIONS = {"assembly": "Where the pieces go", "colors": "The finished piece in
              "preview": "The simulated stuffed piece", "chart": "The chart", "profile": "Outline: model and simulation"}
 
 
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
+
+
 def _caption(p: Path) -> str:
     stem = p.stem
     if "_" in stem:  # pieces/B_colors.png
@@ -352,6 +357,9 @@ class MainWindow(QMainWindow):
         self.save_btn.setEnabled(True)
         self.tabs.setCurrentIndex(0)
         self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
+        if out.alerts:
+            self.status.setText("Done, but part of the model was missing and had to be guessed. See the message.")
+            QMessageBox.warning(self, APP_NAME, "\n\n".join(_sentence(a) for a in out.alerts))
 
     def _new_pictures(self):
         self.pictures = QWidget()
