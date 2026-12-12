@@ -221,7 +221,7 @@ def _report(name: str, gauge: Gauge, results: list[PieceResult], places: list[Pl
 
     lines = [f"Model: {name}, made in {sum(r.count for r in results)} pieces "
              f"({len(results)} different patterns)",
-             f"Gauge: {gauge.stitches_per_10cm:g} stitches x {gauge.rows_per_10cm:g} rounds per 10 cm", ""]
+             f"Gauge: {gauge.stitches_per_10cm:.3g} stitches x {gauge.rows_per_10cm:.3g} rounds per 10 cm", ""]
     for r in results:
         f = r.geo.fit
         lines += [f"Piece {r.letter} ({r.label}){', make ' + str(r.count) if r.count > 1 else ''}: "

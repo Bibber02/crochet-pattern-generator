@@ -24,6 +24,21 @@ EFFORTS = {"Fast (about a minute)": "quick", "Normal (a few minutes)": "normal",
 SHAPES = {"Ball": "sphere", "Egg": "egg", "Oval (ellipsoid)": "ellipsoid", "Cone": "cone", "Cylinder": "cylinder"}
 MODEL_FILES = "3D models (*.stl *.obj *.ply *.glb *.gltf *.off)"
 PICTURE_FILES = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp)"
+RECOMMEND = "Recommend for me"
+# yarn thickness as a crocheter names it -> the library's key (None = recommend)
+YARN_WEIGHTS = {RECOMMEND: None, "Lace / crochet thread (0)": "lace", "Fingering / sock / 4 ply (1)": "fingering",
+                "Sport / 5 ply (2)": "sport", "DK / 8 ply (3)": "dk", "Worsted / 10 ply (4)": "worsted",
+                "Aran (4)": "aran", "Chunky / bulky (5)": "bulky", "Super bulky (6)": "super-bulky",
+                "Jumbo (7)": "jumbo"}
+FIBRES = {RECOMMEND: None, "Acrylic": "acrylic", "Cotton": "cotton", "Wool": "wool",
+          "Blend (cotton or wool mix)": "blend", "Alpaca or mohair (fluffy)": "fluffy"}
+STRANDS = {RECOMMEND: None, "1 strand": 1, "2 strands held together": 2, "3 strands held together": 3}
+
+
+def hooks() -> dict[str, float | None]:
+    from ..yarn import HOOKS_MM
+
+    return {RECOMMEND: None, **{f"{h:g} mm": h for h in HOOKS_MM}}
 
 
 @dataclass
@@ -36,6 +51,8 @@ class Settings2D:
     gauge: tuple[float, float] | None = None  # stitches, rows per 10 cm; None = the technique's default
     terms: str = "US"
     hand: str = "right"
+    yarn: object = None  # yarn.YarnSetup: yarn, hook and amounts; None = the old gauge defaults
+    my_colors: list[tuple[str, str]] | None = None  # (name, #rrggbb) of the crocheter's yarns
 
 
 @dataclass
@@ -50,6 +67,8 @@ class Settings3D:
     yarns_file: str | None = None
     terms: str = "US"
     hand: str = "right"
+    yarn: object = None  # yarn.YarnSetup
+    my_colors: list[tuple[str, str]] | None = None
 
 
 @dataclass
@@ -70,10 +89,14 @@ class Outcome:
         return [w for w in self.warnings if GUESS_ALERT in w]
 
 
-def _yarns(path: str | None):
+def _yarns(path: str | None, my_colors=None):
+    from ..chart2d import Yarn
+    from ..color import parse_hex
+
+    if my_colors:
+        return [Yarn(name or hx, parse_hex(hx)) for name, hx in my_colors]
     if not path:
         return None
-    from ..chart2d import Yarn
 
     yarns = Yarn.parse_list(Path(path).read_text(encoding="utf-8"))
     if not yarns:
@@ -106,8 +129,8 @@ def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
     say = log or (lambda *_: None)
     say("Reading the picture and choosing colours")
     res = make_2d(s.picture, s.technique, gauge=_gauge(s.gauge), width_cm=s.width_cm, n_colors=s.colors,
-                  yarns=_yarns(s.yarns_file), hand=Hand(s.hand), terms=Terms(s.terms),
-                  name=Path(s.picture).stem, out_dir=folder)
+                  yarns=_yarns(s.yarns_file, s.my_colors), hand=Hand(s.hand), terms=Terms(s.terms),
+                  name=Path(s.picture).stem, yarn_setup=s.yarn, out_dir=folder)
     say("Done")
     return _collect(folder, res.pattern_text, res.report, res.problems)
 
@@ -119,10 +142,11 @@ def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None
     folder = Path(folder or tempfile.mkdtemp(prefix="crochet-"))
     say = log or (lambda *_: None)
     say("Reading the model and closing any holes in it" if s.model else "Reading the model")
-    kw = dict(gauge=_gauge(s.gauge, DEFAULT_AMI_GAUGE), terms=Terms(s.terms), hand=s.hand, effort=s.effort,
+    gauge = _gauge(s.gauge, None if s.yarn is not None else DEFAULT_AMI_GAUGE)
+    kw = dict(gauge=gauge, yarn_setup=s.yarn, terms=Terms(s.terms), hand=s.hand, effort=s.effort,
               log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder)
     if s.model:
-        res = make_3d(mesh=s.model, height_cm=s.height_cm, colors=s.colors, yarns=_yarns(s.yarns_file),
+        res = make_3d(mesh=s.model, height_cm=s.height_cm, colors=s.colors, yarns=_yarns(s.yarns_file, s.my_colors),
                       name=Path(s.model).stem, **kw)
     else:
         res = make_3d(shape=s.shape, height_cm=s.height_cm, width_cm=s.width_cm,

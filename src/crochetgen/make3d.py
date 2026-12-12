@@ -83,7 +83,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             step: str | int = "auto", iterations: int = 10, target_strain: float = 0.05,
             compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
             jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
-            colors: int | None = None, yarns=None, out_dir: str | Path | None = None) -> Result3D:
+            colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
     both when the model is round and keeps the closer simulated result.
@@ -94,10 +94,18 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
 
     ``colors`` (meshes with colours or a texture): how many yarn colours to use (None: as few as
     match the model, up to 6; 0: ignore the model's colours); ``yarns``: a list of ``Yarn`` to
-    choose from."""
+    choose from.
+
+    ``yarn_setup`` (a ``yarn.YarnSetup``): the crocheter's yarn, strands and hook, anything left as
+    None recommended. The stitch size then comes from it (``gauge``, if given, counts as a measured
+    swatch), and the report says what yarn and hook to use and how much yarn to buy."""
+    plan = None
+    if yarn_setup is not None:
+        plan = _plan(yarn_setup, gauge, height_cm or width_cm)
+        gauge = plan.gauge
     gauge = gauge or DEFAULT_AMI_GAUGE
     if mesh is not None and method != "profile":
-        return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms,
+        return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms, plan=plan,
                           name=name, axis=axis, start=start, step=step, iterations=iterations,
                           target_strain=target_strain, compression=compression, method=method,
                           spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
@@ -110,6 +118,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
     text = write(ami.pattern)
     sharp = sharp_rounds(ami)
     report = _report(ami, gauge, chosen, sharp, warnings)
+    report = with_yarn(report, plan, {"A": sum(ami.counts)})
     if out_dir is not None:
         _write_files(Path(out_dir), ami, name, text, report)
     return Result3D(ami, text, report, warnings)
@@ -150,7 +159,7 @@ def _seed_from(start: str, surf: Surface, transform) -> int | None:
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
-               stitches="sc", pieces="auto", colors=None, yarns=None):
+               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None):
     name = name or path.stem
     surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                    detail_cm=min(0.25, gauge.stitch_h_cm / 2))
@@ -173,6 +182,8 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                                     stitches=stitches, log=log, step=step, spacing=spacing,
                                     iterations=iterations, paint=paint, colors=colors, yarns=yarns)
                 res.warnings = list(surf.warnings) + res.warnings
+                res.report = with_yarn(res.report, plan, _stitches_by_colour(
+                    [r.geo.counts for r in res.pieces], [r.count for r in res.pieces], res.painted), res.painted, yarns)
                 if out_dir is not None:
                     write_assembly_files(Path(out_dir), name, res)
                 return res
@@ -208,6 +219,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         report = _report_mesh(name, surf, gauge, ami.counts, ami.sim, fit, geo.sims_total + profile_sims,
                               f"the model is round around one axis: rounds planned from its outline; {chosen}",
                               geo.tried, list(surf.warnings), hand)
+        report = with_yarn(report, plan, {"A": sum(ami.counts)})
         res = Result3D(ami, text, report, list(surf.warnings))
         if out_dir is not None:
             _write_mesh_files(Path(out_dir), name, surf, ami.pattern, ami.sim, X, vd, text, report)
@@ -227,6 +239,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         from .paint3d import color_report
 
         report = report.rstrip("\n") + "\n\n" + "\n".join(color_report(painted)) + "\n"
+    report = with_yarn(report, plan, _stitches_by_colour([geo.counts], [1], painted), painted, yarns)
     res = Result3D(geo, text, report, geo.warnings)
     res.painted = painted
     if out_dir is not None:
@@ -234,6 +247,75 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         if painted is not None:
             _write_colors(Path(out_dir) / "colors.png", geo, painted, 0, name)
     return res
+
+
+def ami_thickness(longest_cm: float | None) -> tuple[float | None, str | None]:
+    """The yarn thickness (mm) that suits a toy this big: enough stitches to follow its shape
+    without making a large toy out of thousands of tiny stitches. Stitch width grows a little
+    slower than the toy (about 3.6 mm for 6 cm, 4.8 mm for 10 cm, 7 mm for 20 cm)."""
+    from .yarn import PURPOSES, sc_width_mm
+
+    if not longest_cm:
+        return None, None
+    w = 1.4 * longest_cm ** 0.54
+    r = PURPOSES["amigurumi"].ratio
+    d = w / sc_width_mm(r, 1.0)
+    across = longest_cm * 10 / (0.9 * w)
+    return d, f"for a piece {longest_cm:g} cm long it gives about {across:.0f} rows from end to end, enough to follow the shape"
+
+
+def _plan(setup, gauge, longest_cm):
+    from dataclasses import replace
+
+    from .yarn import plan_yarn
+
+    if gauge is not None and setup.swatch is None:
+        setup = replace(setup, swatch=gauge)
+    ideal, why = (None, None)
+    if setup.swatch is None and (setup.weight is None or setup.strands is None):
+        ideal, why = ami_thickness(longest_cm)
+    return plan_yarn(setup, "amigurumi", ideal, why)
+
+
+def _stitches_by_colour(counts: list[list[int]], made: list[int], painted=None) -> dict[str, int]:
+    """Stitches per yarn letter over all pieces (``made``: how many of each piece)."""
+    if painted is None:
+        return {"A": int(sum(m * sum(c) for c, m in zip(counts, made)))}
+    out = {L: 0 for L in painted.palette.letters}
+    for labels, m in zip(painted.labels, made):
+        flat = np.concatenate(labels)
+        for j, L in enumerate(painted.palette.letters):
+            out[L] += m * int((flat == j).sum())
+    return out
+
+
+GAUGE_HINT = "(a starting point: measure a swatch in your yarn and pass --gauge)"
+
+
+def with_yarn(report: str, plan, stitches: dict[str, int], painted=None, yarns=None) -> str:
+    """The report with the yarn and hook first, then how much yarn to buy and colour advice."""
+    if plan is None:
+        return report
+    from .color import to_hex
+    from .yarn import amounts_lines
+
+    if painted is None:
+        names = {"A": "main colour"}
+    else:
+        names = {L: (n or to_hex(c)) for L, n, c in zip(painted.palette.letters, painted.palette.names,
+                                                       painted.palette.rgb)}
+    cm = {L: n * plan.cm_per_unit("sc") for L, n in stitches.items()}
+    lines = plan.describe() + [""] + amounts_lines(plan, cm, names)
+    lines.append("  (includes the stitches only: add a little for the magic ring, tails and sewing)")
+    if painted is not None and yarns:
+        from .color import rgb8_to_oklab
+        from .palette import advice_lines
+
+        lab = rgb8_to_oklab(np.vstack([np.vstack(r) for r in painted.rgb]).astype(float))
+        lines += [""] + advice_lines(lab, list(painted.palette.rgb), list(names.values()), own_yarns=True,
+                                     other_yarns=[(y.name, y.rgb) for y in yarns if y.name not in names.values()])
+    report = report.replace(" " + GAUGE_HINT, " (from your yarn and hook)")
+    return "\n".join(lines) + "\n\n" + report
 
 
 COLOR_CHANGE_COST = 0.008  # score added per colour change per round (about 1% shape error per change)
@@ -276,7 +358,7 @@ def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, sims, chos
     et = surf.extents(axes)
     lines = [
         f"Model: {et[0]:.1f} cm long, {et[1]:.1f} x {et[2]:.1f} cm across",
-        f"Gauge: {gauge.stitches_per_10cm:g} stitches x {gauge.rows_per_10cm:g} rounds per 10 cm "
+        f"Gauge: {gauge.stitches_per_10cm:.3g} stitches x {gauge.rows_per_10cm:.3g} rounds per 10 cm "
         "(a starting point: measure a swatch in your yarn and pass --gauge)",
         f"Pattern: {len(counts)} rounds, {sum(counts)} stitches",
         f"Method: {chosen}",
@@ -340,7 +422,7 @@ def _report(ami: AmiResult, gauge: Gauge, chosen: str, sharp: list[int], warning
     stitches = sum(ami.counts)
     lines = [
         f"Target: {2 * t.max_radius:.1f} cm wide, {t.height:.1f} cm tall, {'closed' if t.closed else 'open top'}",
-        f"Gauge: {gauge.stitches_per_10cm:g} stitches x {gauge.rows_per_10cm:g} rounds per 10 cm "
+        f"Gauge: {gauge.stitches_per_10cm:.3g} stitches x {gauge.rows_per_10cm:.3g} rounds per 10 cm "
         "(a starting point: measure a swatch in your yarn and pass --gauge)",
         f"Pattern: {len(ami.counts)} rounds, {stitches} stitches, {chosen}",
         "",

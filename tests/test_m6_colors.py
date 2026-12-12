@@ -101,3 +101,15 @@ def test_cli_with_yarn_list(striped, tmp_path, capsys):
     assert code == 0
     text = (out / "pattern.txt").read_text(encoding="utf-8")
     assert "Colors:" in text and "Cherry" in text and "Navy" in text
+
+
+def test_yarn_per_colour_and_advice_on_a_coloured_model(striped):
+    from crochetgen.yarn import YarnSetup
+
+    yarns = [Yarn("Cream", (245, 236, 215)), Yarn("Cherry", (192, 57, 43)), Yarn("Grass", (63, 154, 72))]
+    res = make_3d(mesh=striped, height_cm=6, effort="quick", iterations=2, yarns=yarns,
+                  yarn_setup=YarnSetup(weight="dk", hook_mm=3))
+    rep = res.report
+    assert "Yarn to buy" in rep and "Cherry" in rep.split("Yarn to buy")[1].split("Ideal colours")[0]
+    assert "Ideal colours for this piece" in rep
+    assert "Best yarn to add" in rep and "blue" in rep.split("Best yarn to add")[1].splitlines()[0]
