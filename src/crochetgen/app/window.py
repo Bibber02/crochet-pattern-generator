@@ -542,8 +542,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(0)
         self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
         if getattr(out, "stopped_early", False):
-            self.status.setText("Stopped early, as you asked: this is the closest pattern found until then. "
-                                "Read it, look at the pictures, then save the files.")
+            self.status.setText("Stopped early, as you asked: this is the closest pattern found until then.")
         if out.alerts:
             self.status.setText("Done, but part of the model was missing and had to be guessed. See the message.")
             QMessageBox.warning(self, APP_NAME, "\n\n".join(_sentence(a) for a in out.alerts))
