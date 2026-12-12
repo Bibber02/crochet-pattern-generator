@@ -552,8 +552,11 @@ LINE_CONTRAST = 0.12
 LINE_MAX_L = 0.35
 # A stitch shows the outline when the line covers at least this share of it ...
 LINE_COVER = 0.12
-# ... and at least this share of the most-covered stitch next to it (keeps lines one wide).
+# ... and at least this share of the most-covered stitch next to it (keeps thin lines one wide).
 LINE_PEAK = 0.6
+# Outlines at least this many stitches thick in the picture are bold: drawn as even lines
+# two stitches wide.
+LINE_BOLD = 1.5
 # Only line art: the outlines must make up at least this share of the stitches.
 LINE_MIN_SHARE = 0.01
 
@@ -564,6 +567,7 @@ class Outlines:
     stitches: np.ndarray  # (rows, cols) bool: stitches that show the outline
     lab: np.ndarray  # outline colour in OKLab
     fill: np.ndarray  # the picture with outlines painted over by their surroundings (uint8 RGB)
+    bold: bool = False  # lines thicker than LINE_BOLD stitches, drawn two stitches wide
 
 
 def thin(mask: np.ndarray) -> np.ndarray:
@@ -589,15 +593,73 @@ def thin(mask: np.ndarray) -> np.ndarray:
             return m[1:-1, 1:-1]
 
 
+def pixel_perfect(line: np.ndarray) -> np.ndarray:
+    """Remove the doubled corners from a one-stitch line, as pixel-art tools do.
+
+    A thinned line can step around a corner (one stitch right, then one up) where a
+    single diagonal step says the same; the extra stitch makes a staircase look lumpy.
+    A stitch is dropped when its only two neighbours are such an L (they still touch
+    diagonally, so the line stays connected)."""
+    m = line.astype(bool).copy()
+    h, w = m.shape
+    p = np.pad(m, 1)
+    for y, x in zip(*np.nonzero(m)):
+        win = p[y:y + 3, x:x + 3]
+        if win.sum() - 1 != 2:
+            continue
+        n, s_, w_, e = win[0, 1], win[2, 1], win[1, 0], win[1, 2]
+        if (n and e) or (e and s_) or (s_ and w_) or (w_ and n):
+            p[y + 1, x + 1] = False
+    return p[1:-1, 1:-1]
+
+
+def widen(line: np.ndarray, cover: np.ndarray) -> np.ndarray:
+    """A one-stitch line made two stitches wide, evenly: each line stitch adds the stitch
+    beside it, across the line, on the side where the picture's line has its weight
+    (the ink's centre of mass in the 5x5 stitches around it, so the side does not flip
+    back and forth along a line)."""
+    from scipy import ndimage as ndi
+    ys, xs = np.mgrid[-2:3, -2:3].astype(float)
+    mass = ndi.convolve(cover, np.ones((5, 5)), mode="constant") + 1e-9
+    my = ndi.correlate(cover, ys, mode="constant") / mass
+    mx = ndi.correlate(cover, xs, mode="constant") / mass
+    m = line.astype(bool)
+    p = np.pad(m, 1)
+    out = m.copy()
+    h, w = m.shape
+    for y, x in zip(*np.nonzero(m)):
+        across_rows = p[y + 1, x] or p[y + 1, x + 2]  # neighbours left/right: line runs sideways
+        across_cols = p[y, x + 1] or p[y + 2, x + 1]  # neighbours above/below: line runs up
+        if across_rows and not across_cols:
+            dy, dx = (1 if my[y, x] > 0 else -1), 0
+        elif across_cols and not across_rows:
+            dy, dx = 0, (1 if mx[y, x] > 0 else -1)
+        elif abs(my[y, x]) > abs(mx[y, x]):
+            dy, dx = (1 if my[y, x] > 0 else -1), 0
+        else:
+            dy, dx = 0, (1 if mx[y, x] > 0 else -1)
+        if 0 <= y + dy < h and 0 <= x + dx < w:
+            out[y + dy, x + dx] = True
+    return out
+
+
+def line_width(mask: np.ndarray, px: float) -> float:
+    """Typical thickness of the lines in ``mask``, in stitches ``px`` pixels wide."""
+    from scipy import ndimage as ndi
+    dt = ndi.distance_transform_edt(mask)
+    ridge = mask & (dt >= ndi.maximum_filter(dt, size=3))
+    return float(np.median(2 * dt[ridge] - 1)) / px if ridge.any() else 0.0
+
+
 def find_outlines(image: np.ndarray, rows: int, cols: int) -> Outlines | None:
     """Thin dark lines (ink outlines, hatching), as in a cartoon or illustration.
 
     Done at the picture's own resolution, as pixel-art converters do: a pixel is part of
     a line when it is much darker than what a *closing* (a morphological filter that
     paints over dark features thinner than a stitch and a half) leaves there. Each stitch
-    then knows how much line passes through it; the stitches along the middle of each line
-    show it (local peaks, with ``thin`` filling any gaps), so a line becomes about one
-    stitch wide whatever its width in the picture, and small lettering stays legible.
+    then knows how much line passes through it. Thin lines are drawn about one stitch wide
+    along their middle, so small lettering stays legible; bold lines as even lines two
+    stitches wide with clean diagonal steps, so they look drawn rather than traced.
     The line pixels are painted over with the colours around them, so the areas between
     lines get their own colour, not a blend with the ink. None when there are no lines.
     """
@@ -624,13 +686,22 @@ def find_outlines(image: np.ndarray, rows: int, cols: int) -> Outlines | None:
     filled = lab[iy, ix]
     fill = np.rint(linear_to_srgb(oklab_to_linear(filled)) * 255).astype(np.uint8)
     cover = _box(mask.astype(float)[..., None], rows, cols)[..., 0]
-    # the middle of each line (local peaks of cover across it), plus a thinned copy that
-    # bridges the gaps peaks leave where a line runs exactly between two stitches
     band = cover >= LINE_COVER
-    stitches = (band & (cover >= LINE_PEAK * ndi.maximum_filter(cover, size=3))) | thin(band)
+    bold = line_width(mask, px) >= LINE_BOLD
+    if bold:
+        # Bold lines (thicker than a stitch and a half) cover two or three stitches by
+        # turns, which looks ragged. Draw them as pixel artists do: one even line along
+        # the middle with clean diagonal steps (no doubled corners), made two stitches
+        # wide on the side where the ink lies.
+        stitches = widen(pixel_perfect(thin(band)), cover) & band
+    else:
+        # Thin lines: the middle of each line (local peaks of cover across it), plus a
+        # thinned copy that bridges the gaps peaks leave where a line runs exactly
+        # between two stitches; keeps small lettering legible.
+        stitches = (band & (cover >= LINE_PEAK * ndi.maximum_filter(cover, size=3))) | thin(band)
     if stitches.mean() < LINE_MIN_SHARE:
         return None  # a few dark specks are not line art: leave them to the colours
-    return Outlines(cover, stitches, np.median(lab[mask], axis=0), fill)
+    return Outlines(cover, stitches, np.median(lab[mask], axis=0), fill, bold)
 
 
 def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, width_cm: float | None = None,
@@ -671,6 +742,12 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
     grid = cleanup(grid, pal_lab, fill_target, min_patch=min_patch, min_run=min_run)
     if lines is not None:
         grid[lines.stitches] = line_idx  # after cleanup: a diagonal line is a row of lone stitches
+        if lines.bold:
+            # the even lines are thinner than the ink in places, which can leave specks of
+            # colour beside them: clean up again (a speck takes the colour around it, as its
+            # target is the picture with the lines painted over) and redraw the lines
+            grid = cleanup(grid, pal_lab, fill_target, min_patch=min_patch, min_run=min_run)
+            grid[lines.stitches] = line_idx
     # Row limits are hard rules (they decide whether the piece can be made comfortably),
     # so they run last and win over the softer patch cleanup.
     if max_colors_per_row:
