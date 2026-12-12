@@ -63,6 +63,12 @@ The window has five steps on the left.
   has the same number of stitches. Measure your gauge in hdc for the right size.
 - **Accuracy** (amigurumi): *Normal* takes a few minutes. *Best* can take much
   longer but tries harder to match the shape.
+- While an amigurumi is being made, the **Watch it work** tab shows your model next to
+  the closest crocheted shape found so far (simulated and stuffed), how many patterns
+  have been tested and about how long is left. Drag the shapes to turn them. If the
+  shape already looks good enough, press **Stop, this is good enough**: the app
+  finishes the patterns it is testing at that moment and gives you the closest one.
+  The *Yarn and accuracy* tab then says that it was stopped early.
 
 **3. Yarn and hook**
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import live
 from .chart2d import Gauge
 from .checker import check, errors
 from .pattern import Pattern, Row
@@ -130,11 +131,14 @@ def make_amigurumi(profile: Profile, gauge: Gauge, *, name: str = "Amigurumi", t
     best_state = (corr_v.copy(), row_scale)
     history: list[tuple[int, Fit]] = []
     for _ in range(iterations if refine else 1):
+        if best is not None and live.stopped():
+            break
         counts, u = plan_counts(profile, gauge, row_scale=row_scale, step=step,
                                 correction=lambda x, v=corr_v: np.interp(x, corr_u, v))
         pattern = pattern_from_counts(counts, name=name, terms=terms)
         sim = simulate(pattern, gauge, closed=closed, target_strain=target_strain, compression=compression)
         fit = compare(profile, sim)
+        live.simulated(fit.score, sim.positions, sim.triangles)
         history.append((len(counts), fit))
         if best is None or fit.score < best.fit.score:
             best = AmiResult(pattern, counts, sim, fit, profile)

@@ -82,6 +82,7 @@ class Outcome:
     pictures: list[Path] = field(default_factory=list)
     pdf: Path | None = None
     warnings: list[str] = field(default_factory=list)
+    stopped_early: bool = False  # the person pressed Stop: the closest pattern found until then
 
     @property
     def alerts(self) -> list[str]:
@@ -139,7 +140,26 @@ def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
     return _collect(folder, res.pattern_text, res.report, res.problems)
 
 
-def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None = None) -> Outcome:
+STOPPED_NOTE = ("Stopped early when you asked: this is the closest pattern found up to then. "
+                "Let it run to the end for a closer match.")
+
+
+def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None = None,
+           watch=None) -> Outcome:
+    """``watch``: a ``live.Watch`` to follow the search (closest shape so far, Stop)."""
+    from contextlib import nullcontext
+
+    with watch if watch is not None else nullcontext():
+        out = _run_3d(s, folder, log, jobs)
+    if watch is not None and watch.was_stopped:
+        out.stopped_early = True
+        out.report = STOPPED_NOTE + "\n\n" + out.report
+        if (out.folder / "report.txt").exists():
+            (out.folder / "report.txt").write_text(out.report, encoding="utf-8")
+    return out
+
+
+def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None) -> Outcome:
     from ..make3d import DEFAULT_AMI_GAUGE, make_3d
     from ..stitches import Terms
 
@@ -170,6 +190,8 @@ def _friendly(msg: str) -> str:
         return "Fine-tuning the stitch counts (this is the slow part)"
     if m.startswith("piece "):
         return "Making " + m.split(":")[0]
+    if m.startswith("checking a second way"):
+        return "Checking another way of planning the rounds"
     if m.startswith("cut off"):
         return "Splitting the model into pieces"
     return m[:1].upper() + m[1:]

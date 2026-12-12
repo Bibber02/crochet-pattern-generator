@@ -39,10 +39,15 @@ def _single_threaded_children():
 def pmap(fn, items, jobs: int | None = None) -> list:
     """``[fn(x) for x in items]``, spread over ``jobs`` processes (``fn`` must be a top-level
     function and the items picklable)."""
+    from . import live
+
     items = list(items)
     jobs = default_jobs() if jobs is None else jobs
     if jobs <= 1 or len(items) <= 1:
         return [fn(x) for x in items]
+    watch = live.active()  # the app is watching: the workers report their progress to it
+    init = dict(zip(("initializer", "initargs"), watch.worker_args())) if watch is not None else {}
     with _single_threaded_children(), ProcessPoolExecutor(min(jobs, len(items)),
-                                                              mp_context=multiprocessing.get_context("spawn")) as ex:
+                                                              mp_context=multiprocessing.get_context("spawn"),
+                                                              **init) as ex:
         return list(ex.map(fn, items))

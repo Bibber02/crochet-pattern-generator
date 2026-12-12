@@ -21,16 +21,28 @@ APP_NAME = "Crochet Pattern Maker"
 
 class Worker(QObject):
     progress = Signal(str)
+    live = Signal(object)  # live.Snapshot, a few times a second (3D only)
     finished = Signal(object)
     failed = Signal(str)
 
     def __init__(self, fn, settings):
         super().__init__()
         self.fn, self.settings = fn, settings
+        self.watch = None
+        if isinstance(settings, jobs.Settings3D):
+            from ..live import Watch
+
+            self.watch = Watch(self.live.emit)
+
+    def stop(self):
+        """Stop searching and keep the closest pattern so far (3D only)."""
+        if self.watch is not None:
+            self.watch.stop()
 
     def run(self):
         try:
-            out = self.fn(self.settings, log=self.progress.emit)
+            kw = {"watch": self.watch} if self.watch is not None else {}
+            out = self.fn(self.settings, log=self.progress.emit, **kw)
         except (ValueError, OSError) as exc:  # the library's own, readable messages
             self.failed.emit(str(exc))
         except Exception as exc:  # anything else: still a message, not a crash
@@ -110,6 +122,8 @@ class MainWindow(QMainWindow):
         self.settings_store = settings_store or QSettings("crochetgen", "app")
         self.outcome: jobs.Outcome | None = None
         self.thread: QThread | None = None
+        self.worker = None
+        self._live_piece = None
 
         root = QWidget()
         lay = QHBoxLayout(root)
@@ -386,6 +400,10 @@ class MainWindow(QMainWindow):
         self._new_pictures()
         self.report_view = QPlainTextEdit()
         self.report_view.setReadOnly(True)
+        from .liveview import LivePanel
+
+        self.live_panel = LivePanel()  # its tab is shown only while a 3D pattern is being made
+        self.live_panel.stop_requested.connect(self.stop)
         self.tabs.addTab(self.pattern_view, "Pattern")
         self.tabs.addTab(scroll, "Pictures")
         self.tabs.addTab(self.report_view, "Yarn and accuracy")
@@ -455,14 +473,40 @@ class MainWindow(QMainWindow):
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.status.setText)
+        if self.worker.watch is not None:
+            self.live_panel.reset()
+            self.tabs.insertTab(0, self.live_panel, "Watch it work")
+            self.tabs.setCurrentIndex(0)
+            self.worker.live.connect(self.show_live)
         self.worker.finished.connect(self.show_outcome)
         self.worker.failed.connect(self.show_error)
         for sig in (self.worker.finished, self.worker.failed):
             sig.connect(self.thread.quit)
         self.thread.start()
 
+    def show_live(self, snap):
+        if self.tabs.indexOf(self.live_panel) < 0:  # a late update after the job ended
+            return
+        self.live_panel.show_snapshot(snap)
+        frac = snap.fraction
+        if frac is not None:
+            if self.progress.maximum() != 1000 or snap.piece != self._live_piece:
+                self.progress.setRange(0, 1000)
+                self.progress.setValue(0)
+                self._live_piece = snap.piece
+            self.progress.setValue(max(self.progress.value(), int(1000 * frac)))  # never backwards
+
+    def stop(self):
+        if self.worker is not None and self.thread is not None and self.thread.isRunning():
+            self.worker.stop()
+            self.status.setText("Stopping: finishing the patterns being tested right now, then keeping "
+                                "the closest one.")
+
     def _done(self):
         self.make_btn.setEnabled(True)
+        i = self.tabs.indexOf(self.live_panel)
+        if i >= 0:
+            self.tabs.removeTab(i)
         self.progress.setRange(0, 1)
         self.progress.setValue(1)
 
@@ -497,6 +541,9 @@ class MainWindow(QMainWindow):
         self.save_btn.setEnabled(True)
         self.tabs.setCurrentIndex(0)
         self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
+        if getattr(out, "stopped_early", False):
+            self.status.setText("Stopped early, as you asked: this is the closest pattern found until then. "
+                                "Read it, look at the pictures, then save the files.")
         if out.alerts:
             self.status.setText("Done, but part of the model was missing and had to be guessed. See the message.")
             QMessageBox.warning(self, APP_NAME, "\n\n".join(_sentence(a) for a in out.alerts))
