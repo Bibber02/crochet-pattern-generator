@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--terms", choices=["US", "UK"], default="US")
     g.add_argument("--name")
     g.add_argument("--out", type=Path, default=Path("out"))
+    _yarn_args(g)
 
     m = sub.add_parser("ami", help="amigurumi pattern from a shape, an outline or a closed 3D model")
     src = m.add_mutually_exclusive_group(required=True)
@@ -112,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--name")
     m.add_argument("--quiet", action="store_true", help="do not print progress")
     m.add_argument("--out", type=Path, default=Path("out"))
+    _yarn_args(m)
 
     c = sub.add_parser("calibrate", help="fit the simulator to measured test pieces")
     c.add_argument("--make-tests", type=Path, metavar="DIR", help="write the test pieces and a measurements file")
@@ -151,6 +153,29 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if errors(issues) else 0
 
 
+def _yarn_args(p) -> None:
+    from .yarn import FIBRE, WEIGHT
+
+    y = p.add_argument_group("yarn and hook (any of these turns on yarn advice and amounts in grams; "
+                             "'auto' = recommend it)")
+    y.add_argument("--yarn", choices=["auto", *WEIGHT], help="yarn thickness, e.g. dk, worsted")
+    y.add_argument("--fibre", choices=["auto", *FIBRE])
+    y.add_argument("--strands", default=None, help="strands held together: 1, 2, 3 or auto")
+    y.add_argument("--hook", default=None, help="hook size in mm, or auto")
+    y.add_argument("--ball", help="one ball from its label, GRAMS or GRAMS:METRES, e.g. 50:125")
+
+
+def _yarn_setup(a):
+    from .yarn import YarnSetup
+
+    if not any((a.yarn, a.fibre, a.strands, a.hook, a.ball)):
+        return None
+    auto = lambda v, f: None if v in (None, "auto") else f(v)  # noqa: E731
+    g, _, m = (a.ball or "100").partition(":")
+    return YarnSetup(weight=auto(a.yarn, str), fibre=auto(a.fibre, str), strands=auto(a.strands, int),
+                     hook_mm=auto(a.hook, float), ball_g=float(g), ball_m=float(m) if m else None)
+
+
 def _chart(a) -> int:
     from .chart2d import Gauge, Yarn
     from .make2d import YarnUse, make_2d
@@ -169,7 +194,7 @@ def _chart(a) -> int:
             max_changes_per_row=a.max_changes_per_row, hand=Hand(a.hand),
             corner=Corner(a.corner) if a.corner else None, terms=Terms(a.terms), name=a.name,
             yarn=yarn, lean=a.lean, invert=a.invert, style=a.style, smooth_edges=a.smooth_edges,
-            out_dir=a.out, pdf=not a.no_pdf,
+            out_dir=a.out, pdf=not a.no_pdf, yarn_setup=_yarn_setup(a),
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -220,9 +245,9 @@ def _ami(a) -> int:
     log = None if a.quiet else (lambda msg: print(f"  {msg}", file=sys.stderr, flush=True))
     from .chart2d import Yarn
 
-    yarns3d = Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None
     try:
-        res = make_3d(shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
+        yarns3d = Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None
+        res = make_3d(yarn_setup=_yarn_setup(a), shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
                       gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,

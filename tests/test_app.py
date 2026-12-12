@@ -33,3 +33,13 @@ def test_bad_yarn_list_is_a_plain_message(tmp_path):
 def test_friendly_progress():
     assert jobs._friendly("optimizing counts, round 3") .startswith("Fine-tuning")
     assert jobs._friendly("piece body: 24 rounds") == "Making piece body"
+
+
+def test_run_2d_job_with_my_colours_and_yarn(tmp_path):
+    from crochetgen.yarn import YarnSetup
+
+    s = jobs.Settings2D(picture=str(EXAMPLES / "scene.png"), width_cm=30, colors=3,
+                        my_colors=[("Sky", "#7ab4e4"), ("Grass", "#3f9a48"), ("Navy", "#1f2a55")],
+                        yarn=YarnSetup(weight="worsted"))
+    out = jobs.run_2d(s, tmp_path)
+    assert "Sky" in out.report and "Yarn to buy" in out.report and "Ideal colours" in out.report

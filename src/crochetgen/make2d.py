@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .chart2d import (DEFAULT_GAUGE, Chart, Gauge, Yarn, load_image, make_chart, make_filet_chart,
-                      picture_style)
+from .chart2d import (DEFAULT_GAUGE, Chart, Gauge, Yarn, cell_average_lab, cell_spread, grid_size, load_image,
+                      make_chart, make_filet_chart, picture_style)
 from .checker import check, errors
 from .patterns2d import (Corner, Hand, c2c_rows, c2c_text, check_c2c, check_filet, filet_rows, filet_text,
                          graphgan_pattern, tapestry_pattern)
@@ -16,6 +16,8 @@ from .pdf import write_pdf
 from .render import render_png, render_svg
 from .stitches import Terms
 from .text import write
+from .yarn import (PURPOSES, WEIGHTS, YarnPlan, YarnSetup, amounts_lines, nearest_hook, plan_yarn, sc_width_mm,
+                   technique_gauge)
 
 TECHNIQUES = ("graphgan", "c2c", "tapestry", "tapestry-round", "filet")
 
@@ -71,6 +73,7 @@ class Result2D:
     report: str
     problems: list[str]
     yarn_m: dict[str, float] | None
+    yarn_plan: YarnPlan | None = None
 
 
 def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge | None = None,
@@ -81,21 +84,39 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             corner: Corner | None = None, terms: Terms = Terms.US, name: str | None = None,
             yarn: YarnUse | None = None, lean: float = 0.0, invert: bool = False,
             style: str | None = None, smooth_edges: bool = False,
+            yarn_setup: YarnSetup | None = None,
             out_dir: str | Path | None = None, pdf: bool = True) -> Result2D:
     """Picture to pattern files.
 
     ``style``: 'drawing' (default) or 'photo', see ``chart2d.PictureStyle``.
     ``smooth_edges`` (graphgan only): hdc rows with sc and dc along outlines, see ``edges2d``.
-    """
+    ``yarn_setup``: the crocheter's yarn, strands and hook (anything left as None is
+    recommended). The stitch size then comes from it (unless ``gauge`` is given, which counts as
+    a measured swatch), and the report says what yarn and hook to use and how much yarn to buy."""
     if technique not in TECHNIQUES:
         raise ValueError(f"technique must be one of {TECHNIQUES}")
     if smooth_edges and technique != "graphgan":
         raise ValueError("smooth edges work for graphgan only (rows of one colour per stitch, worked flat)")
     style = picture_style(style).name
-    gauge = gauge or (SMOOTH_GAUGE if smooth_edges else DEFAULT_GAUGE[technique])
     name = name or Path(image_path).stem
     image = load_image(image_path)
     size = dict(cols=cols, rows=rows, width_cm=width_cm, height_cm=height_cm)
+    plan = None
+    if yarn_setup is not None:
+        if gauge is not None and yarn_setup.swatch is None:
+            from dataclasses import replace
+
+            yarn_setup = replace(yarn_setup, swatch=gauge)
+        ideal, why = (None, None)
+        if yarn_setup.swatch is None and (yarn_setup.weight is None or yarn_setup.strands is None):
+            ideal, why = detail_thickness(image, technique, yarn_setup, **size)
+        plan = plan_yarn(yarn_setup, technique, ideal, why)
+        gauge = plan.gauge
+        if smooth_edges and yarn_setup.swatch is None:
+            # the plan is for sc; hdc rows are about 1.5 times as tall (a measured swatch is
+            # taken to be in the stitch the rows are worked in)
+            gauge = Gauge(gauge.stitches_per_10cm, gauge.rows_per_10cm / 1.5)
+    gauge = gauge or (SMOOTH_GAUGE if smooth_edges else DEFAULT_GAUGE[technique])
     in_round = technique == "tapestry-round"
     if technique.startswith("tapestry") and max_colors_per_row is None:
         max_colors_per_row = 3  # more carried strands make thick, stiff fabric
@@ -138,6 +159,8 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     yarn_m = _yarn_metres(chart, technique, yarn) if yarn else None
     report = _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_colors_per_row,
                      max_changes_per_row, hand, corner if technique == "c2c" else None, lean, notes)
+    if plan is not None:
+        report = _with_plan(report, chart, technique, plan, yarn, image, yarns)
     if out_dir is not None:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -149,7 +172,100 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
         if pdf:
             write_pdf(out / "pattern.pdf", chart, name=name, report=report, instructions=text,
                       row_starts=starts, square=square, c2c_corner=c2c_corner)
-    return Result2D(chart, text, report, problems, yarn_m)
+    return Result2D(chart, text, report, problems, yarn_m, plan)
+
+
+# ------------------------------------------------------------------ yarn thickness and amounts
+
+MAX_UNITS = {"c2c": 8000, "filet": 20000}  # more than this is too much work for one piece
+MAX_STITCHES = 45000
+
+
+def detail_loss(image: np.ndarray, rows: int, cols: int, ref: int = 360) -> float:
+    """How much of the picture's detail a chart this size loses: the mean colour difference
+    (delta E) between the picture and its cell averages, both at a reference size."""
+    h, w = image.shape[:2]
+    s = min(1.0, ref / max(h, w))
+    rh, rw = max(1, round(h * s)), max(1, round(w * s))
+    reference = cell_average_lab(image, rh, rw)
+    cells = cell_average_lab(image, min(rows, rh), min(cols, rw))
+    ri = (np.arange(rh) * cells.shape[0] // rh)[:, None]
+    ci = (np.arange(rw) * cells.shape[1] // rw)[None, :]
+    return float(np.linalg.norm(reference - cells[ri, ci], axis=-1).mean() * 100)
+
+
+def detail_thickness(image: np.ndarray, technique: str, setup: YarnSetup, *, cols=None, rows=None,
+                     width_cm=None, height_cm=None) -> tuple[float | None, str | None]:
+    """The yarn thickness (mm) this picture needs at this size: the thickest yarn that keeps
+    nearly all the detail that thinner yarn would show, within a sensible number of stitches."""
+    if cols is not None or rows is not None:
+        return None, None  # the size is given in stitches: any yarn shows the same detail
+    purpose = PURPOSES[technique]
+    unit = UNITS[technique]
+    n = setup.strands or 1
+    cands = []
+    for wt in WEIGHTS:
+        thread_ok = technique == "filet"
+        if wt.key == "jumbo" or (wt.key == "lace" and not thread_ok) or (
+                thread_ok and wt.key in ("bulky", "super-bulky")):
+            continue
+        d = wt.thickness_mm * np.sqrt(n)
+        hook = setup.hook_mm or nearest_hook(purpose.ratio * d)
+        g = technique_gauge(technique, sc_width_mm(hook, d))
+        r, c = grid_size(image.shape, g, width_cm=width_cm, height_cm=height_cm)
+        cands.append((wt, d, r, c, detail_loss(image, r, c)))
+    cap = MAX_UNITS.get(technique, MAX_STITCHES)
+    ok = [x for x in cands if x[2] * x[3] <= cap] or [cands[-1]]
+    best = min(x[4] for x in ok)
+    pick = max((x for x in ok if x[4] <= min(1.6 * best, best + 1.0) + 1e-9), key=lambda x: x[1])
+    wt, d, r, c, loss = pick
+    finer = [x for x in ok if x[1] < d]
+    why = f"at this size it gives {c} x {r} {unit}, which keeps the picture's detail"
+    if finer:
+        f = finer[0]
+        why += (f"; thinner {f[0].name} would show a little more detail but takes {f[2] * f[3] / (r * c):.1f} "
+                f"times as many {unit}")
+    return float(d), why
+
+
+def _unit_cm(technique: str, plan: YarnPlan, letter: str) -> float:
+    if technique == "c2c":
+        return plan.cm_per_unit("c2c")
+    if technique == "filet":
+        return plan.cm_per_unit("filet-block" if letter == "X" else "filet-space")
+    return plan.cm_per_unit("sc")
+
+
+def _with_plan(report: str, chart: Chart, technique: str, plan: YarnPlan, swatch: YarnUse | None,
+               image: np.ndarray, yarns: list[Yarn] | None) -> str:
+    """The report with the yarn and hook first, then yarn to buy and colour advice."""
+    from .palette import advice_lines
+
+    counts = chart.counts()
+    cm = {}
+    for p in chart.palette:
+        per = swatch.cm_per_stitch if swatch else _unit_cm(technique, plan, p.letter)
+        cm[p.letter] = counts[p.letter] * per
+    if technique.startswith("tapestry"):
+        letters = chart.letters()
+        for row in letters:
+            for colour in set(row.tolist()):
+                cm[colour] += int((row != colour).sum()) * plan.sc_w_mm / 10 * plan.strands
+    names = {p.letter: p.name for p in chart.palette}
+    if technique == "filet":
+        cm, names = {"A": sum(cm.values())}, {"A": "thread"}
+    lines = plan.describe() + [""] + amounts_lines(plan, cm, names)
+    if technique != "filet":
+        spread = cell_spread(image, chart.rows, chart.cols)
+        w = 1.0 / (1.0 + (spread / 0.02) ** 2)
+        advice = advice_lines(chart.target_lab, [p.rgb for p in chart.palette], [p.name for p in chart.palette],
+                                     weights=w, own_yarns=bool(yarns), unit=UNITS[technique],
+                                     other_yarns=[(y.name, y.rgb) for y in yarns or []
+                                                  if y.name not in names.values()])
+        lines += [""] + advice if advice else []
+    report = report.replace("  (gauge defaults are starting points: measure a swatch and pass --gauge for true sizes)\n", "")
+    report = report.replace("  (give yarn per stitch from a swatch, e.g. --swatch 400:1500, to get metres per colour)\n", "")
+    return "\n".join(lines) + "\n\n" + report
 
 
 def _alternating(n_rows: int, hand: Hand) -> list[str]:
@@ -185,7 +301,7 @@ def _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_co
     lines = [
         f"Technique: {technique}",
         f"Size: {chart.cols} x {chart.rows} {unit} = {w_cm:.1f} x {h_cm:.1f} cm "
-        f"at gauge {chart.gauge.stitches_per_10cm:g} x {chart.gauge.rows_per_10cm:g} {unit} and rows per 10 cm",
+        f"at gauge {chart.gauge.stitches_per_10cm:.3g} x {chart.gauge.rows_per_10cm:.3g} {unit} and rows per 10 cm",
         "  (gauge defaults are starting points: measure a swatch and pass --gauge for true sizes)",
         f"Hand: {hand.value}" + (f", start corner: {corner.value}" if corner else "")
         + (f", lean correction: {lean:g} stitches per round" if lean else ""),

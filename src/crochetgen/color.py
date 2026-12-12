@@ -121,3 +121,39 @@ def _plusplus(pts, w, k, rng):
     while len(centres) < k:
         centres.append(centres[-1])
     return np.array(centres)
+
+
+# hue (degrees in OKLab) of the colours people name, for ``color_name``
+_HUES = ((29, "red"), (58, "orange"), (100, "yellow"), (125, "yellow-green"), (145, "green"),
+         (180, "teal"), (215, "turquoise"), (258, "blue"), (295, "purple"), (330, "magenta"), (360, "red"))
+
+
+def color_name(rgb8) -> str:
+    """A plain name for a colour, like 'dark red' or 'light grey-blue', to shop for yarn by."""
+    L, a, b = rgb8_to_oklab(np.asarray(rgb8, dtype=np.float64))
+    C = float(np.hypot(a, b))
+    h = float(np.degrees(np.arctan2(b, a))) % 360
+    hue = min(_HUES, key=lambda x: min(abs(h - x[0]), 360 - abs(h - x[0])))[1]
+    if C < 0.035:
+        if L > 0.93 and C > 0.012 and 50 < h < 120:
+            return "cream"
+        grey = ("white" if L > 0.95 else "light grey" if L > 0.78 else "grey" if L > 0.55
+                else "dark grey" if L > 0.32 else "black")
+        if C > 0.018 and grey not in ("white", "black"):
+            grey += "-" + {"red": "brown", "orange": "brown", "yellow": "beige", "magenta": "purple"}.get(hue, hue)
+        return grey
+    if (hue == "orange" and L < 0.6 and C < 0.16) or (hue == "red" and L < 0.5 and C < 0.1):
+        hue = "brown"
+    elif hue == "yellow" and L < 0.7:
+        hue = "olive"
+    elif hue in ("orange", "yellow") and C < 0.07 and L > 0.75:
+        hue = "beige"
+    elif hue in ("red", "magenta") and L > 0.75:
+        hue = "pink"
+    elif hue == "magenta" and L < 0.55:
+        hue = "purple"
+    lift = 0.1 if hue in ("orange", "yellow", "yellow-green") else 0.0  # these are light by nature
+    shade = ("very dark " if L < 0.3 else "dark " if L < 0.45 + lift else "pale " if L > 0.88 + lift
+             else "light " if L > 0.76 + lift else "")
+    muted = "dusty " if C < 0.07 and hue not in ("brown", "beige", "olive") else ""
+    return f"{shade}{muted}{hue}"

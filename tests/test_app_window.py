@@ -49,9 +49,9 @@ def test_gather_3d_settings(win):
     win.kind_3d.setChecked(True)
     win.src_model.setChecked(True)
     win.model.setText("/x/bear.ply")
-    win.own3d.setChecked(True)
-    win.st3d.setValue(22)
-    win.rw3d.setValue(24)
+    win.own_swatch.setChecked(True)
+    win.st.setValue(22)
+    win.rw.setValue(24)
     (fn, s), problem = win.gather()
     assert problem is None and fn is jobs.run_3d
     assert s.model == "/x/bear.ply" and s.gauge == (22, 24) and s.colors is None
@@ -70,6 +70,39 @@ def test_gather_2d_picture_style_and_smooth_edges(win):
     assert not win.smooth2d.isEnabled()
     (fn, s), _ = win.gather()
     assert not s.smooth_edges
+
+
+def test_gather_yarn_and_hook(win):
+    win.picture.setText("/x/cat.png")
+    win.yarn_weight.setCurrentText("DK / 8 ply (3)")
+    win.fibre.setCurrentText("Cotton")
+    win.hook.setCurrentText("3.5 mm")
+    win.ball_g.setValue(50)
+    win.ball_m.setValue(125)
+    (fn, s), problem = win.gather()
+    assert problem is None and fn is jobs.run_2d
+    y = s.yarn
+    assert (y.weight, y.fibre, y.strands, y.hook_mm, y.ball_g, y.ball_m) == ("dk", "cotton", None, 3.5, 50, 125)
+    assert s.gauge is None and s.my_colors is None
+
+
+def test_my_colours(win, qapp, tmp_path):
+    win.picture.setText("/x/cat.png")
+    win.use_mine.setChecked(True)
+    job, problem = win.gather()
+    assert job is None and "Add your yarn colours" in problem
+    win.add_color("Cream", "#f5ecd7")
+    win.add_color("Navy", "#1f2a55")
+    (fn, s), problem = win.gather()
+    assert s.my_colors == [("Cream", "#f5ecd7"), ("Navy", "#1f2a55")]
+    win._remember()
+    from PySide6.QtCore import QSettings
+
+    from crochetgen.app.window import MainWindow
+
+    again = MainWindow(win.settings_store)
+    assert again.my_colors() == s.my_colors and again.use_mine.isChecked()
+    again.close()
 
 
 def test_make_runs_in_background_and_saves(win, qapp, tmp_path, monkeypatch):

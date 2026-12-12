@@ -257,6 +257,38 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
 crochetgen chart card.jpg --stitches 60 --colors 6 --style drawing --smooth-edges --out out/
 ```
 
+## Yarn, hook and amounts
+
+Settings in a crocheter's own terms instead of gauge numbers (`crochetgen/yarn.py`):
+
+- **Yarn thickness** (lace to jumbo, with the Craft Yarn Council number), **fibre**, **strands held
+  together**, **hook in mm** and **one ball** from the label (grams, metres). Anything left out is
+  recommended, with the reason in the report
+- **Stitch size** is estimated from yarn and hook with a stitch model calibrated on measured swatches
+  (single crochet `0.552 x hook + 1.25 x yarn thickness` mm wide, 0.9 times as tall; strands held together
+  act as one yarn `sqrt(strands)` times as thick). A measured swatch (`--gauge`) still wins
+- **Hook**: for the fabric the piece needs (tight for amigurumi so stuffing doesn't show, firm for
+  tapestry, soft for blankets). A hook that is too big for the yarn gets a gap warning with a smaller
+  hook or more strands to use instead; cotton warns sooner, wool and fluffy yarns later
+- **Yarn thickness and strands**: for pictures, the thickest yarn that keeps nearly all the detail
+  thinner yarn would show (the chart's cell averages are compared with the picture), within a
+  sensible number of stitches; for amigurumi, from the toy's size. When the crocheter's own yarn is
+  thinner than that, holding 2 or 3 strands is recommended
+- **Yarn to buy**: metres, grams and balls per colour (10% spare), including tapestry's carried strands
+- **Colours**: with your own yarns (`--yarns` or the app's colour list), the best of them are used, and
+  the report lists the ideal colours, how close your yarns come, and the one yarn to add (or which of
+  your unused yarns to bring in) for the biggest improvement. Chosen colours get plain names
+  (*dusty blue*) for shopping
+
+```
+crochetgen chart examples/scene.png --width-cm 80 --yarn dk --fibre cotton --hook auto --ball 50:125 --out out/
+crochetgen ami --shape egg --height-cm 8 --width-cm 6 --yarn auto --out egg/      # recommend everything
+crochetgen ami --mesh model.stl --height-cm 10 --yarn fingering --strands auto --hook 4 --out piece/
+```
+
+Without any of `--yarn --fibre --strands --hook --ball` the command line works as before. The app
+always uses these settings.
+
 ## Open and broken models
 
 Many downloaded models are not one closed surface. `--mesh` and the app repair them on
@@ -353,6 +385,8 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `assembly3d.py` | One pattern per piece, matching pieces, sewing instructions, assembly picture |
 | `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
+| `yarn.py` | Yarn thickness, fibre, strands and hook to stitch size, gap warnings, yarn amounts |
+| `palette.py` | Ideal colours for a piece and which yarn to add to your own |
 | `cli.py` | `crochetgen` command |
 | `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
 | `app/window.py` | The app window |

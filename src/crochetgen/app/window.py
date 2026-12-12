@@ -10,8 +10,8 @@ from PySide6.QtCore import QObject, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                               QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget,
+                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabWidget,
                                QVBoxLayout, QWidget)
 
 from . import jobs
@@ -63,8 +63,9 @@ def _gauge_row() -> tuple[QWidget, QCheckBox, QDoubleSpinBox, QDoubleSpinBox]:
     w = QWidget()
     h = QHBoxLayout(w)
     h.setContentsMargins(0, 0, 0, 0)
-    own = QCheckBox("My swatch:")
-    own.setToolTip("Crochet a square, count stitches and rows across 10 cm, and enter them here")
+    own = QCheckBox("I measured:")
+    own.setToolTip("Crochet a small square with your yarn and hook, count the stitches and rows across 10 cm "
+                   "(for corner to corner: tiles) and enter them here. Sizes then match your own tension exactly")
     st, rw = QDoubleSpinBox(), QDoubleSpinBox()
     for sb, suffix in ((st, " stitches"), (rw, " rows")):
         sb.setRange(1, 60)
@@ -119,15 +120,26 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- left: what to make
     def _left(self) -> QWidget:
+        outer = QWidget()
+        outer.setFixedWidth(490)
+        ov = QVBoxLayout(outer)
+        ov.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         w = QWidget()
-        w.setFixedWidth(430)
         v = QVBoxLayout(w)
+        scroll.setWidget(w)
         big = QFont()
         big.setPointSize(big.pointSize() + 2)
 
-        step1 = QLabel("1. What do you want to make?")
-        step1.setFont(big)
-        v.addWidget(step1)
+        def heading(text):
+            lab = QLabel(text)
+            lab.setFont(big)
+            v.addSpacing(6)
+            v.addWidget(lab)
+
+        heading("1. What do you want to make?")
         self.kind_flat = QRadioButton("A flat pattern from a picture (blanket, chart)")
         self.kind_3d = QRadioButton("An amigurumi from a 3D model or a simple shape")
         self.kind_group = QButtonGroup(self)
@@ -136,15 +148,19 @@ class MainWindow(QMainWindow):
             v.addWidget(b)
         self.kind_flat.setChecked(True)
 
-        step2 = QLabel("2. Settings")
-        step2.setFont(big)
-        v.addSpacing(8)
-        v.addWidget(step2)
+        heading("2. Your piece")
         self.pages = QStackedWidget()
         self.pages.addWidget(self._page_2d())
         self.pages.addWidget(self._page_3d())
         v.addWidget(self.pages)
+        self.pages.currentChanged.connect(self._fit_page)
         self.kind_flat.toggled.connect(lambda on: self.pages.setCurrentIndex(0 if on else 1))
+        self._fit_page(0)
+
+        heading("3. Yarn and hook")
+        v.addWidget(self._yarn_box())
+        heading("4. Colours")
+        v.addWidget(self._colors_box())
 
         terms = QGroupBox("Stitch names and hand")
         f = QFormLayout(terms)
@@ -155,26 +171,33 @@ class MainWindow(QMainWindow):
         f.addRow("Stitch names", self.terms)
         f.addRow("I crochet", self.hand)
         v.addWidget(terms)
+        v.addStretch(1)
+        ov.addWidget(scroll, 1)
 
-        step3 = QLabel("3. Make it")
-        step3.setFont(big)
-        v.addSpacing(8)
-        v.addWidget(step3)
+        step = QLabel("5. Make it")
+        step.setFont(big)
+        ov.addWidget(step)
         self.make_btn = QPushButton("Make the pattern")
         self.make_btn.setMinimumHeight(44)
         self.make_btn.setFont(big)
         self.make_btn.clicked.connect(self.make)
-        v.addWidget(self.make_btn)
+        ov.addWidget(self.make_btn)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
-        v.addWidget(self.progress)
+        ov.addWidget(self.progress)
         self.status = QLabel("Choose what to make, then press the button.")
         self.status.setWordWrap(True)
-        v.addWidget(self.status)
-        v.addStretch(1)
-        return w
+        ov.addWidget(self.status)
+        return outer
+
+    def _fit_page(self, index: int) -> None:
+        """The settings box is as tall as the page shown, not the tallest page."""
+        for i in range(self.pages.count()):
+            pol = QSizePolicy.Policy.Preferred if i == index else QSizePolicy.Policy.Ignored
+            self.pages.widget(i).setSizePolicy(pol, pol)
+        self.pages.adjustSize()
 
     def _page_2d(self) -> QWidget:
         w = QWidget()
@@ -192,6 +215,7 @@ class MainWindow(QMainWindow):
         self.colors2d = QSpinBox()
         self.colors2d.setRange(2, 16)
         self.colors2d.setValue(6)
+        self.colors2d.setSuffix(" colours at most")
         f.addRow("Colours", self.colors2d)
         self.style2d = QComboBox()
         self.style2d.addItems(list(jobs.STYLES))
@@ -204,10 +228,6 @@ class MainWindow(QMainWindow):
         self.technique.currentTextChanged.connect(
             lambda t: self.smooth2d.setEnabled(jobs.TECHNIQUES.get(t) == "graphgan"))
         f.addRow("Edges", self.smooth2d)
-        row, self.yarns2d = _file_row("Optional: a list of your yarns", "Text files (*.txt)", self)
-        f.addRow("My yarns", row)
-        g, self.own2d, self.st2d, self.rw2d = _gauge_row()
-        f.addRow("Gauge", g)
         return w
 
     def _page_3d(self) -> QWidget:
@@ -240,16 +260,115 @@ class MainWindow(QMainWindow):
         f.addRow("Accuracy", self.effort)
         self.colors3d = QComboBox()
         self.colors3d.addItems(["As in the model", "One colour (ignore the model's colours)"]
-                               + [f"{n} colours" for n in range(2, 9)])
+                               + [f"{n} colours at most" for n in range(2, 9)])
         f.addRow("Colours", self.colors3d)
-        row, self.yarns3d = _file_row("Optional: a list of your yarns", "Text files (*.txt)", self)
-        f.addRow("My yarns", row)
-        g, self.own3d, self.st3d, self.rw3d = _gauge_row()
-        f.addRow("Gauge", g)
         note = QLabel("Arms, legs and ears are made as separate pieces, with where to sew each one.")
         note.setWordWrap(True)
         f.addRow(note)
         return w
+
+    def _yarn_box(self) -> QWidget:
+        box = QGroupBox()
+        f = QFormLayout(box)
+        hint = QLabel("Fill in what you have. Anything left on <i>Recommend for me</i> is chosen for you, and "
+                      "the result says why, how much yarn to buy, and warns if the hook would leave gaps.")
+        hint.setWordWrap(True)
+        f.addRow(hint)
+        self.yarn_weight = QComboBox()
+        self.yarn_weight.addItems(list(jobs.YARN_WEIGHTS))
+        self.yarn_weight.setToolTip("The thickness on the yarn label (the number 0-7 is the symbol in a ball of yarn)")
+        f.addRow("Yarn thickness", self.yarn_weight)
+        self.fibre = QComboBox()
+        self.fibre.addItems(list(jobs.FIBRES))
+        f.addRow("Fibre", self.fibre)
+        self.strands = QComboBox()
+        self.strands.addItems(list(jobs.STRANDS))
+        self.strands.setToolTip("Holding 2 or 3 strands together makes thin yarn work up like thicker yarn")
+        f.addRow("Strands", self.strands)
+        self.hook = QComboBox()
+        self.hook.addItems(list(jobs.hooks()))
+        f.addRow("Hook", self.hook)
+        ball = QWidget()
+        h = QHBoxLayout(ball)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.ball_g = QSpinBox()
+        self.ball_g.setRange(5, 2000)
+        self.ball_g.setValue(100)
+        self.ball_g.setSuffix(" g")
+        self.ball_m = QSpinBox()
+        self.ball_m.setRange(0, 5000)
+        self.ball_m.setSpecialValueText("length unknown")
+        self.ball_m.setSuffix(" m")
+        h.addWidget(self.ball_g)
+        h.addWidget(self.ball_m)
+        h.addStretch(1)
+        ball.setToolTip("From the yarn label: how much one ball or skein weighs, and how long it is")
+        f.addRow("One ball", ball)
+        g, self.own_swatch, self.st, self.rw = _gauge_row()
+        f.addRow("Exact size", g)
+        return box
+
+    def _colors_box(self) -> QWidget:
+        box = QGroupBox()
+        v = QVBoxLayout(box)
+        self.use_mine = QCheckBox("Only use yarn colours I have")
+        v.addWidget(self.use_mine)
+        self.color_list = QListWidget()
+        self.color_list.setMaximumHeight(130)
+        v.addWidget(self.color_list)
+        bar = QHBoxLayout()
+        add, remove, load = QPushButton("Add colour…"), QPushButton("Remove"), QPushButton("Load a list…")
+        add.clicked.connect(self._pick_color)
+        remove.clicked.connect(lambda: [self.color_list.takeItem(self.color_list.row(i))
+                                        for i in self.color_list.selectedItems()])
+        load.clicked.connect(self._load_colors)
+        for b in (add, remove, load):
+            bar.addWidget(b)
+        v.addLayout(bar)
+        note = QLabel("The pattern picks the best of your colours. The result also shows the ideal colours "
+                      "for the piece, and which one yarn to add for a closer match.")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        for wdg in (self.color_list, add, remove, load):
+            wdg.setEnabled(False)
+            self.use_mine.toggled.connect(wdg.setEnabled)
+        return box
+
+    def add_color(self, name: str, hex_: str) -> None:
+        from PySide6.QtGui import QColor, QIcon
+
+        pix = QPixmap(16, 16)
+        pix.fill(QColor(hex_))
+        item = QListWidgetItem(QIcon(pix), f"{name}  {hex_}")
+        item.setData(Qt.ItemDataRole.UserRole, (name, hex_))
+        self.color_list.addItem(item)
+
+    def my_colors(self) -> list[tuple[str, str]]:
+        return [tuple(self.color_list.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.color_list.count())]
+
+    def _pick_color(self):
+        from PySide6.QtWidgets import QColorDialog, QInputDialog
+
+        c = QColorDialog.getColor(parent=self, title="Pick the colour of your yarn")
+        if not c.isValid():
+            return
+        name, ok = QInputDialog.getText(self, APP_NAME, "Name of this yarn (for example Cream):")
+        if ok:
+            self.add_color(name.strip() or c.name(), c.name())
+
+    def _load_colors(self):
+        f, _ = QFileDialog.getOpenFileName(self, "A list of your yarns", str(Path.home()), "Text files (*.txt)")
+        if not f:
+            return
+        try:
+            yarns = jobs._yarns(f)
+        except (ValueError, OSError) as exc:
+            QMessageBox.information(self, APP_NAME, str(exc))
+            return
+        from ..color import to_hex
+
+        for y in yarns:
+            self.add_color(y.name, to_hex(y.rgb))
 
     # ---------------------------------------------------------------- right: the result
     def _right(self) -> QWidget:
@@ -269,7 +388,7 @@ class MainWindow(QMainWindow):
         self.report_view.setReadOnly(True)
         self.tabs.addTab(self.pattern_view, "Pattern")
         self.tabs.addTab(scroll, "Pictures")
-        self.tabs.addTab(self.report_view, "How close it is")
+        self.tabs.addTab(self.report_view, "Yarn and accuracy")
         v.addWidget(self.tabs, 1)
         bar = QHBoxLayout()
         self.pdf_btn = QPushButton("Open the PDF")
@@ -285,20 +404,29 @@ class MainWindow(QMainWindow):
         return w
 
     # ---------------------------------------------------------------- actions
-    def _gauge(self, own, st, rw):
-        return (st.value(), rw.value()) if own.isChecked() else None
+    def yarn_setup(self):
+        from ..yarn import YarnSetup
+
+        return YarnSetup(weight=jobs.YARN_WEIGHTS[self.yarn_weight.currentText()],
+                         fibre=jobs.FIBRES[self.fibre.currentText()],
+                         strands=jobs.STRANDS[self.strands.currentText()],
+                         hook_mm=jobs.hooks()[self.hook.currentText()],
+                         ball_g=float(self.ball_g.value()), ball_m=float(self.ball_m.value()) or None)
 
     def gather(self):
         """The settings as the job needs them, or an error message for the person."""
         terms = "US" if self.terms.currentIndex() == 0 else "UK"
         hand = "right" if self.hand.currentIndex() == 0 else "left"
+        gauge = (self.st.value(), self.rw.value()) if self.own_swatch.isChecked() else None
+        mine = self.my_colors() if self.use_mine.isChecked() else None
+        if self.use_mine.isChecked() and not mine:
+            return None, "Add your yarn colours first (Add colour…), or untick 'Only use yarn colours I have'."
         if self.kind_flat.isChecked():
             if not self.picture.text():
                 return None, "Choose a picture first."
             s = jobs.Settings2D(picture=self.picture.text(), technique=jobs.TECHNIQUES[self.technique.currentText()],
-                                width_cm=self.width2d.value(), colors=self.colors2d.value(),
-                                yarns_file=self.yarns2d.text() or None,
-                                gauge=self._gauge(self.own2d, self.st2d, self.rw2d), terms=terms, hand=hand,
+                                width_cm=self.width2d.value(), colors=self.colors2d.value(), gauge=gauge,
+                                terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine,
                                 style=jobs.STYLES[self.style2d.currentText()],
                                 smooth_edges=self.smooth2d.isChecked() and self.smooth2d.isEnabled())
             return (jobs.run_2d, s), None
@@ -308,9 +436,8 @@ class MainWindow(QMainWindow):
         colors = None if ci == 0 else 0 if ci == 1 else ci
         s = jobs.Settings3D(model=self.model.text() if self.src_model.isChecked() else None,
                             shape=jobs.SHAPES[self.shape.currentText()], height_cm=self.height3d.value(),
-                            gauge=self._gauge(self.own3d, self.st3d, self.rw3d),
-                            effort=jobs.EFFORTS[self.effort.currentText()], colors=colors,
-                            yarns_file=self.yarns3d.text() or None, terms=terms, hand=hand)
+                            gauge=gauge, effort=jobs.EFFORTS[self.effort.currentText()], colors=colors,
+                            terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine)
         return (jobs.run_3d, s), None
 
     def make(self):
@@ -406,8 +533,9 @@ class MainWindow(QMainWindow):
         return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
                 "style2d": self.style2d, "smooth2d": self.smooth2d,
                 "height3d": self.height3d, "effort": self.effort, "terms": self.terms, "hand": self.hand,
-                "st2d": self.st2d, "rw2d": self.rw2d, "own2d": self.own2d,
-                "st3d": self.st3d, "rw3d": self.rw3d, "own3d": self.own3d}
+                "st": self.st, "rw": self.rw, "own_swatch": self.own_swatch, "colors3d": self.colors3d,
+                "yarn_weight": self.yarn_weight, "fibre": self.fibre, "strands": self.strands, "hook": self.hook,
+                "ball_g": self.ball_g, "ball_m": self.ball_m, "use_mine": self.use_mine}
 
     def _remember(self):
         s = self.settings_store
@@ -419,6 +547,7 @@ class MainWindow(QMainWindow):
             else:
                 s.setValue(k, wdg.value())
         s.setValue("kind3d", self.kind_3d.isChecked())
+        s.setValue("my_colors", ";".join(f"{n}|{h}" for n, h in self.my_colors()))
 
     def _restore(self):
         s = self.settings_store
@@ -439,3 +568,7 @@ class MainWindow(QMainWindow):
                 pass
         if s.value("kind3d") in (True, "true"):
             self.kind_3d.setChecked(True)
+        for part in str(s.value("my_colors") or "").split(";"):
+            name, _, hx = part.partition("|")
+            if hx.startswith("#"):
+                self.add_color(name, hx)

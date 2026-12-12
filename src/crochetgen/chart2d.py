@@ -25,8 +25,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps
 
-from .color import (delta_e, kmeans, linear_to_oklab, linear_to_srgb, oklab_to_linear, oklab_to_rgb8, parse_hex,
-                    rgb8_to_oklab, srgb_to_linear, to_hex)
+from .color import (color_name, delta_e, kmeans, linear_to_oklab, linear_to_srgb, oklab_to_linear, oklab_to_rgb8,
+                    parse_hex, rgb8_to_oklab, srgb_to_linear, to_hex)
 
 
 @dataclass(frozen=True)
@@ -301,7 +301,7 @@ def reduce_colors(lab: np.ndarray, n_colors: int | None, yarns: list[Yarn] | Non
         if not n_colors:
             raise ValueError("give a number of colours or a yarn list")
         centres, _ = salient_palette(flat, w, n_colors, seed=seed, style=st)
-        colours = [(tuple(int(v) for v in oklab_to_rgb8(c)), to_hex(oklab_to_rgb8(c))) for c in centres]
+        colours = [(tuple(int(v) for v in oklab_to_rgb8(c)), f"{color_name(oklab_to_rgb8(c))} ({to_hex(oklab_to_rgb8(c))})") for c in centres]
     rows, cols = lab.shape[:2]
     if fine is not None and st.by_parts:
         grid = assign_cells(fine, centres, rows, cols)
@@ -671,7 +671,7 @@ def _close_to(colour: tuple, colours: list, st: PictureStyle, any_distance: bool
 def _line_colour(lab: np.ndarray, yarns: list[Yarn] | None, chosen: list) -> tuple:
     if not yarns:
         rgb = tuple(int(v) for v in oklab_to_rgb8(lab))
-        return rgb, to_hex(rgb)
+        return rgb, f"{color_name(np.array(rgb))} ({to_hex(rgb)})"
     ylab = np.array([rgb8_to_oklab(np.array(y.rgb)) for y in yarns])
     y = yarns[int(np.linalg.norm(ylab - lab, axis=1).argmin())]
     return y.rgb, y.name

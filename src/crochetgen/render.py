@@ -104,7 +104,7 @@ def chart_image(chart: Chart, *, cell_w: int = 18, square: bool = False,
         counts = chart.counts()
         for p in chart.palette:
             d.rectangle([margin, y, margin + 16, y + 16], fill=p.rgb, outline=INK)
-            label = p.name if p.name == p.hex else f"{p.name}  {p.hex}"
+            label = p.name if p.hex in p.name else f"{p.name}  {p.hex}"
             d.text((margin + 24, y + 8), f"{p.letter}  {label}  ({counts[p.letter]})", fill=INK, font=small, anchor="lm")
             y += 22
     return im

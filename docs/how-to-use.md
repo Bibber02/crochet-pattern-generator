@@ -28,13 +28,13 @@ don't need to know anything about computers to use it. You only install it once.
 
 ## Making a pattern
 
-The window has three steps on the left.
+The window has five steps on the left.
 
 **1. What do you want to make?**
 - *A flat pattern from a picture*: for blankets, bags and pictures.
 - *An amigurumi from a 3D model or a simple shape*: for stuffed toys.
 
-**2. Settings** (the defaults are fine to start with)
+**2. Your piece**
 - **Picture** or **Model**: click **Choose…** and pick the file. 3D models can be
   `.stl`, `.obj`, `.ply`, `.glb` or `.gltf`. Many free models are on sites like
   Thingiverse or Printables. For amigurumi you can also pick a **simple shape**
@@ -49,7 +49,7 @@ The window has three steps on the left.
   *Tapestry* carries the other colours inside the stitches. *Filet* is lace in one
   colour.
 - **Size**: how wide the blanket, or how tall the toy, will be in centimetres.
-- **Colours**: how many yarn colours to use. For 3D models, *As in the model* uses
+- **Colours**: the most yarn colours to use. For 3D models, *As in the model* uses
   the model's own colours if it has any.
 - **Picture is a** (pictures): *Drawing, cartoon or logo* gives every clearly
   different colour its own yarn, even a small one like a red cape or an eye, and keeps
@@ -63,13 +63,40 @@ The window has three steps on the left.
   has the same number of stitches. Measure your gauge in hdc for the right size.
 - **Accuracy** (amigurumi): *Normal* takes a few minutes. *Best* can take much
   longer but tries harder to match the shape.
-- **My yarns** (optional): a text file with the yarns you own, one per line, like
-  `Cream #f5ecd7`. The app then only uses colours you have.
-- **Gauge, My swatch** (optional): crochet a small square, count how many stitches
-  and how many rows fit in 10 cm, tick the box and type the two numbers. Sizes will
-  then match your own yarn and hook. Without it, a usual gauge is used.
-- **Stitch names**: US (single crochet = sc) or UK (double crochet = dc).
-- **I crochet**: right-handed or left-handed. This changes which way the rows are read.
+
+**3. Yarn and hook**
+
+Fill in what you have, and leave the rest on **Recommend for me**. The result then
+tells you what to use and why.
+- **Yarn thickness**: the thickness on the yarn label, like *DK* or *Worsted*. Many
+  labels show it as a number from 0 to 7 inside a picture of a ball of yarn.
+- **Fibre**: acrylic, cotton, wool, a blend, or a fluffy yarn like alpaca or mohair.
+  Cotton gives crisp stitches but doesn't stretch, so gaps show sooner.
+- **Strands**: how many strands of yarn you hold together. Two or three strands of
+  thin yarn work up like one thicker yarn. If you leave it on *Recommend*, the app
+  tells you when to double or triple your yarn.
+- **Hook**: your hook size in mm. If the hook is too big for the yarn, the stitches
+  leave gaps (in a toy the stuffing shows through), and the result warns you and
+  says which hook to use instead. For toys the app picks a hook a few sizes smaller
+  than the yarn label says, because toys need tight stitches.
+- **One ball**: how much one ball or skein weighs and how long it is, from the label.
+  The app uses it to say how many balls to buy.
+- **Exact size** (optional): crochet a small square with your yarn and hook, count how
+  many stitches and rows fit in 10 cm, tick **I measured** and type the two numbers.
+  Without it, the app estimates the stitch size from the yarn and hook. Everyone
+  crochets a little tighter or looser, so measuring makes the size exact.
+
+**4. Colours**
+- Tick **Only use yarn colours I have** and add your yarns with **Add colour…** (pick
+  the colour and give it a name), or **Load a list…** from a text file with one yarn per
+  line, like `Cream #f5ecd7`. The app then picks the best of your colours.
+- The result also shows the **ideal colours** for the piece, how close your yarns come,
+  and which one yarn to add (or which of your other yarns to use) for a closer match.
+- Without your own list, the app chooses the ideal colours and names them (like
+  *dusty blue (#7f9cb5)*) so you can look for them in a shop.
+
+**Stitch names**: US (single crochet = sc) or UK (double crochet = dc).
+**I crochet**: right-handed or left-handed. This changes which way the rows are read.
 
 **3. Make it**
 Click **Make the pattern**. The bar moves while it works. You can leave the window
@@ -82,8 +109,9 @@ On the right are three tabs:
 - **Pictures**: the chart (flat patterns), or the finished toy as the app expects it
   to look once stuffed. Big toys are made in **pieces** (body, head, arms, ears…).
   One picture shows where each piece is sewn on.
-- **How close it is**: how closely the pattern matches your picture or model, how
-  much of each colour you need, and any warnings.
+- **Yarn and accuracy**: the yarn, strands and hook to use (and why), how much of each
+  colour to buy in metres, grams and balls, colour advice, how closely the pattern
+  matches your picture or model, and any warnings.
 
 Click **Open the PDF** to see a printable pattern. Click **Save all files…** to
 keep everything (the PDF, the pattern text and all pictures) in a folder you choose.
