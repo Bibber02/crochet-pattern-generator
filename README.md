@@ -241,7 +241,11 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   a stitch and a half; what got lighter is line), drawn along their middle as a line
   about one stitch wide in one yarn, and painted over before the other colours are
   chosen, so they neither vanish nor turn the areas next to them muddy
-  (`chart2d.find_outlines`, `chart2d.thin`). Tried and not kept: edge-preserving
+  (`chart2d.find_outlines`, `chart2d.thin`). Bold lines (thicker than a stitch and a
+  half) are drawn as pixel artists draw them: thinned to their middle, doubled corners
+  on the diagonal steps removed (`chart2d.pixel_perfect`), then made an even two
+  stitches wide on the side where the ink lies (`chart2d.widen`), instead of
+  wandering between one and three stitches. Tried and not kept: edge-preserving
   (bilateral) smoothing before reducing colours, which changed little
 - **Two picture styles**, `--style drawing` (default; the two points above) and
   `--style photo` (colours follow the shading, each stitch takes its average colour)

@@ -258,3 +258,26 @@ def test_mid_grey_takes_a_grey_not_a_pale_blue():
     fine = np.full((4, 4, 3), [0.674, 0.0, 0.0])
     assert assign_cells(fine, pal, 1, 1, chroma_weight=1.0)[0, 0] == 0
     assert assign_cells(fine, pal, 1, 1, chroma_weight=1.5)[0, 0] in (1, 2)
+
+
+def test_pixel_perfect_drops_doubled_corners():
+    from crochetgen.chart2d import pixel_perfect
+    m = np.zeros((5, 5), bool)
+    m[2, 0:3] = True
+    m[0:2, 2] = True  # an L: right, right, then up
+    m[1, 3] = False
+    out = pixel_perfect(m)
+    assert not out[2, 2] and out[2, 1] and out[1, 2]  # the corner goes, the line still touches
+
+
+def test_bold_outlines_are_even():
+    # a gently sloping ink line about two stitches thick: every column of the chart shows
+    # it exactly two stitches tall, not one here and three there
+    from PIL import Image, ImageDraw
+    from crochetgen.chart2d import find_outlines
+    img = Image.new("RGB", (400, 400), (120, 190, 230))
+    ImageDraw.Draw(img).line([(0, 150), (400, 250)], fill=(0, 0, 0), width=20)
+    lines = find_outlines(np.asarray(img), 40, 40)
+    assert lines is not None and lines.bold
+    per_col = lines.stitches[:, 3:-3].sum(axis=0)
+    assert (per_col == 2).all(), per_col
