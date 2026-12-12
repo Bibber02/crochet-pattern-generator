@@ -13,6 +13,7 @@ from .pdf import MARGIN, PAGE, _fit, _page, _text_pages
 from .profile3d import Profile, builtin, profile_from_mesh, read_profile
 from .geodesic3d import make_geodesic, surface_fit
 from .mesh3d import Surface, load_surface, nearest_vertex
+from .parallel import pool
 from .render3d import compare_image, preview_image, profile_image
 from .stitches import Terms
 from .text import write
@@ -27,6 +28,7 @@ class Result3D:
     report: str
     warnings: list[str]
     painted: object = None  # paint3d.Painted when the model's colours were used
+    finished: object = None  # finish3d.Finished, for a model file: the toy to look at from all sides
 
 
 def load_shape(*, shape: str | None = None, profile: str | Path | None = None, mesh: str | Path | None = None,
@@ -77,11 +79,23 @@ def sharp_rounds(result: AmiResult, angle_deg: float = 50.0) -> list[int]:
     return [x for k, x in enumerate(out) if k == 0 or x - out[k - 1] > 1]
 
 
-def gauge_for(yarn_setup, gauge: Gauge | None, longest_cm: float | None) -> Gauge:
-    """The stitch size ``make_3d`` will use for these settings."""
-    if yarn_setup is not None:
-        return _plan(yarn_setup, gauge, longest_cm).gauge
-    return gauge or DEFAULT_AMI_GAUGE
+def gauge_for(yarn_setup, gauge: Gauge | None, *, stitch_size: str = "medium", **shape) -> tuple[Gauge, list[str]]:
+    """The stitch size ``make_3d`` will use for these settings (``shape``: the same ``mesh`` or
+    ``shape`` and sizes as for ``make_3d``), and what to tell the person about it."""
+    if yarn_setup is None:
+        return gauge or DEFAULT_AMI_GAUGE, []
+    detail = shape_detail(**shape)
+    plan = _plan(yarn_setup, gauge, detail, stitch_size)
+    g = plan.gauge
+    said = [f"Stitches about {10 * g.stitch_w_cm:.1f} mm wide" + (", from your swatch" if plan.measured else
+            f": {plan.weight.name}{'' if 'thread' in plan.weight.name else ' yarn'}"
+            + (f" ({plan.strands} strands)" if plan.strands > 1 else "")
+            + f" with a {plan.hook_mm:g} mm hook")]
+    if detail is not None:
+        about = 2 - int(np.floor(np.log10(max(detail.area_cm2 / g.stitch_w_cm / g.stitch_h_cm, 1))))
+        said[0] += f", roughly {round(detail.area_cm2 / g.stitch_w_cm / g.stitch_h_cm, about - 1):.0f} stitches in all"
+    hint = size_hint(detail, g, stitch_size if "weight" in plan.recommended else None)
+    return g, said + ([hint] if hint else [])
 
 
 def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh: str | Path | None = None,
@@ -91,7 +105,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
             jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
             colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None,
-            prepare=None) -> Result3D:
+            prepare=None, stitch_size: str = "medium") -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
     both when the model is round and keeps the closer simulated result.
@@ -107,21 +121,27 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
     ``yarn_setup`` (a ``yarn.YarnSetup``): the crocheter's yarn, strands and hook, anything left as
     None recommended. The stitch size then comes from it (``gauge``, if given, counts as a measured
     swatch), and the report says what yarn and hook to use and how much yarn to buy.
+    ``stitch_size``: how fine the recommended stitches are, a key of ``STITCH_SIZES``.
 
     ``prepare`` (meshes only): rebuild the model for crochet first (``prepare3d``): ``"none"``,
     ``"some"`` or ``"strong"`` smoothing, or a ``prepare3d.Prepared`` already made (and
     approved) with the same size and gauge. None reads the model as it is."""
     plan = None
     if yarn_setup is not None:
-        plan = _plan(yarn_setup, gauge, height_cm or width_cm)
+        detail = shape_detail(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm, height_cm=height_cm)
+        plan = _plan(yarn_setup, gauge, detail, stitch_size)
         gauge = plan.gauge
+        hint = size_hint(detail, gauge, stitch_size if "weight" in plan.recommended else None)
+        if hint:
+            plan.notes.append("Tip: " + hint)
     gauge = gauge or DEFAULT_AMI_GAUGE
     if mesh is not None and method != "profile":
-        return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms, plan=plan,
-                          name=name, axis=axis, start=start, step=step, iterations=iterations,
-                          target_strain=target_strain, compression=compression, method=method,
-                          spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
-                          pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir, prepare=prepare)
+        with pool(jobs):  # the same helper processes for every piece
+            return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms, plan=plan,
+                              name=name, axis=axis, start=start, step=step, iterations=iterations,
+                              target_strain=target_strain, compression=compression, method=method,
+                              spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
+                              pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir, prepare=prepare)
     from . import live
 
     live.begin(piece=name or shape or "")
@@ -223,7 +243,8 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                 res = make_assembly(split, gauge, name=name, terms=terms, effort=effort, hand=hand,
                                     target_strain=target_strain, compression=compression, jobs=jobs,
                                     stitches=stitches, log=log, step=step, spacing=spacing,
-                                    iterations=iterations, paint=paint, colors=colors, yarns=yarns)
+                                    iterations=iterations, paint=paint, colors=colors, yarns=yarns,
+                                    model=surf)
                 res.warnings = list(surf.warnings) + res.warnings
                 res.report = with_yarn(res.report, plan, _stitches_by_colour(
                     [r.geo.counts for r in res.pieces], [r.count for r in res.pieces], res.painted), res.painted, yarns)
@@ -289,38 +310,109 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
     report = with_yarn(report, plan, _stitches_by_colour([geo.counts], [1], painted), painted, yarns)
     res = Result3D(geo, text, report, geo.warnings)
     res.painted = painted
+    from .finish3d import finish_one
+
+    res.finished = finish_one(surf, geo, [painted.palette.rgb[lab] for lab in painted.labels[0]]
+                              if painted is not None else None, name)
     if out_dir is not None:
         _write_mesh_files(Path(out_dir), name, surf, geo.pattern, geo.sim, geo.aligned, geo.vdist, text, report)
+        from .render3d import finished_image
+
+        toy = finished_image(res.finished, title=f"{name}: the model and the finished toy")
+        toy.save(Path(out_dir) / "finished.png")
         if painted is not None:
             _write_colors(Path(out_dir) / "colors.png", geo, painted, 0, name)
     return res
 
 
-def ami_thickness(longest_cm: float | None) -> tuple[float | None, str | None]:
-    """The yarn thickness (mm) that suits a toy this big: enough stitches to follow its shape
-    without making a large toy out of thousands of tiny stitches. Stitch width grows a little
-    slower than the toy (about 3.6 mm for 6 cm, 4.8 mm for 10 cm, 7 mm for 20 cm)."""
-    from .yarn import PURPOSES, sc_width_mm
+@dataclass(frozen=True)
+class StitchSize:
+    """One choice of how fine the stitches are. Finer follows the shape better but is more work."""
 
-    if not longest_cm:
+    scale: float  # stitch width: this many mm times the square root of the toy's longest side in cm
+    around: int  # stitches to aim for around the thinnest part (a leg, a tail)
+    most: int  # about the most stitches for the whole toy
+    finest: str  # thinnest yarn to recommend
+
+
+STITCH_SIZES = {
+    "big": StitchSize(1.7, 7, 1200, "sport"),
+    "medium": StitchSize(1.25, 10, 3000, "fingering"),
+    "small": StitchSize(0.95, 14, 5000, "lace"),
+}
+FEWEST_AROUND = 8  # a part with fewer stitches around looks angular and can't taper smoothly
+
+
+def shape_detail(*, mesh=None, shape=None, profile=None, width_cm=None, height_cm=None):
+    """How big the shape is and how thin its parts are (``prepare3d.Detail``), or None."""
+    from .prepare3d import Detail, model_detail
+
+    if mesh is not None:
+        return model_detail(mesh, height_cm=height_cm, width_cm=width_cm)
+    if not (height_cm or width_cm):
+        return None
+    prof, _, _ = load_shape(shape=shape, profile=profile, width_cm=width_cm, height_cm=height_cm)
+    ds = np.hypot(np.diff(prof.r), np.diff(prof.z))
+    return Detail(max(prof.height, 2 * prof.max_radius), float(np.pi * np.sum((prof.r[1:] + prof.r[:-1]) * ds)))
+
+
+def ami_thickness(detail, size: str = "medium") -> tuple[float | None, str | None]:
+    """The yarn thickness (mm) that suits this toy, and why, in words.
+
+    The stitches must be small enough for the whole shape (a stitch grows with the square root of
+    the toy, so a bigger toy gets bigger stitches but also more of them) and for its thinnest part:
+    a leg with five stitches around is a square tube, whatever the pattern. Against that stand
+    the thinnest yarn people like to work with and the number of stitches in the whole toy."""
+    from .yarn import PURPOSES, SC_ROW_RATIO, WEIGHT, sc_width_mm
+
+    if detail is None:
         return None, None
-    w = 1.4 * longest_cm ** 0.54
-    r = PURPOSES["amigurumi"].ratio
-    d = w / sc_width_mm(r, 1.0)
-    across = longest_cm * 10 / (0.9 * w)
-    return d, f"for a piece {longest_cm:g} cm long it gives about {across:.0f} rows from end to end, enough to follow the shape"
+    choice = STITCH_SIZES[size]
+    per_mm = sc_width_mm(PURPOSES["amigurumi"].ratio, 1.0)  # stitch width for yarn 1 mm thick
+    whole = choice.scale * detail.longest_cm ** 0.5
+    part = np.pi * 10 * detail.thin_cm / choice.around if detail.thin_cm else np.inf
+    least = max(10 * float(np.sqrt(detail.area_cm2 / (SC_ROW_RATIO * choice.most))),
+                per_mm * WEIGHT[choice.finest].thickness_mm)
+    w = max(min(whole, part), least)
+    if part < whole and part >= least:
+        why = (f"the thinnest part is about {detail.thin_cm:.1f} cm thick, and this gives it about "
+               f"{choice.around} stitches around, enough to look round")
+    elif min(whole, part) < least:
+        why = "smaller stitches would follow the shape more closely, but make it much more work"
+    else:
+        rows = detail.longest_cm * 10 / (SC_ROW_RATIO * w)
+        why = (f"for a piece {detail.longest_cm:.3g} cm long it gives about {rows:.0f} rows from end to end, "
+               "enough to follow the shape")
+    return w / per_mm, why
 
 
-def _plan(setup, gauge, longest_cm):
+def size_hint(detail, gauge: Gauge, stitch_size: str | None = "medium") -> str | None:
+    """Advice when the thinnest part gets too few stitches to look like the model.
+    ``stitch_size``: the choice it was recommended for, None when the yarn was given."""
+    if detail is None or not detail.thin_cm:
+        return None
+    around = np.pi * detail.thin_cm / gauge.stitch_w_cm
+    if around >= FEWEST_AROUND - 0.5:
+        return None
+    better = int(np.ceil(detail.longest_cm * FEWEST_AROUND / around))
+    other = (", or use thinner yarn and a smaller hook," if stitch_size is None
+             else "" if stitch_size == "small" else ", or choose a smaller stitch size,")
+    return (f"the thinnest part is only about {max(around, 1):.0f} stitches around at this size, so it will be "
+            f"simpler and fuller than in the model. Make the toy about {better} cm long{other} for a closer match.")
+
+
+def _plan(setup, gauge, detail, stitch_size="medium"):
     from dataclasses import replace
 
     from .yarn import plan_yarn
 
+    if stitch_size not in STITCH_SIZES:
+        raise ValueError(f"unknown stitch size {stitch_size!r}: use one of {', '.join(STITCH_SIZES)}")
     if gauge is not None and setup.swatch is None:
         setup = replace(setup, swatch=gauge)
     ideal, why = (None, None)
     if setup.swatch is None and (setup.weight is None or setup.strands is None):
-        ideal, why = ami_thickness(longest_cm)
+        ideal, why = ami_thickness(detail, stitch_size)
     return plan_yarn(setup, "amigurumi", ideal, why)
 
 

@@ -146,8 +146,8 @@ models this is within 5% of the best any method found on every model, and on ave
 two to three times closer than the milestone 5 rule. Details and numbers:
 [bench/README.md](bench/README.md).
 
-- `--effort quick|normal|thorough`: how hard to search. A 600-stitch piece on 4 cores:
-  quick 10 seconds, normal (default) 1.5 minutes, thorough a few minutes
+- `--effort quick|normal|thorough`: how hard to search. A cat in 9 pieces (about 900 stitches)
+  on 8 cores: quick 40 seconds, normal (default) 70 seconds, thorough 4 minutes (rarely visibly closer)
 - `--jobs N`: processor cores to use (default: all, up to 8)
 - `--stitches mixed`: rounds may mix sc with taller hdc and dc in runs of at least 3, where
   that brings the shape closer (default `sc`)
@@ -175,11 +175,13 @@ ring at its tip, and sewn on.
   the rest: where the surface turns outward sharply (an armpit, the base of an ear) or at a
   neck, always before the rounds would split. The smallest part is cut off first, so an ear
   comes off before the head it sits on
-- Both openings are closed with a smooth cap that continues the surrounding surface, and each
-  piece gets its own pattern and simulation
+- The stump a part leaves is smoothed into the body, and the part is made that much longer: a
+  crocheter sews a leg onto a smooth body. Each piece gets its own pattern and simulation
 - Matching parts (left and right arm) share one pattern: "make 2"
+- `finished.png` shows the finished toy next to the model: every piece simulated, stuffed and
+  sewn on, with how far the whole toy is from the model
 - Sewing instructions name the round and stitch on the piece a part is sewn onto, the rounds
-  the join covers and how big it is, and the round after which the part can be left open
+  the join covers and how big it is. Parts are worked from the tip and left open at that end
 - `assembly.png` shows the pieces on the model, one colour each; `pieces/` has each piece's
   pattern on its own (checkable with `crochetgen check`) and its comparison picture
 - Round counts now stay within 70% to 125% of the model's circumference at each round (within
@@ -272,6 +274,45 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
 crochetgen chart card.jpg --stitches 60 --colors 6 --style drawing --smooth-edges --out out/
 ```
 
+## 3D: a critical review (v0.12)
+
+What was wrong with the 3D side, and what changed. Measurements are in
+[bench/README.md](bench/README.md).
+
+- **The stitches were too big for the small parts.** The stitch size came from the toy's length
+  only, so a leg could get five stitches around: a square tube, whatever the pattern. Now the
+  thinnest part counts too (its thickness is measured inside the model), with a plain setting
+  (`--stitch-size big|medium|small`) and advice on how big to make the toy when a part is still
+  too thin
+- **The simulated shape was not settled.** With stitches as springs and nothing that resists
+  bending, the same pattern could come out in clearly different shapes depending on where the
+  simulation started. Crochet is nearly as thick as a stitch is wide, so it does resist bending:
+  the fabric now has bending and shear stiffness, and the same pattern gives the same shape
+- **The solver was slow.** Projective-dynamics style preconditioned L-BFGS (Liu, Bouaziz and
+  Kavan, [Quasi-Newton Methods for Real-time Simulation of Hyperelastic
+  Materials](https://arxiv.org/abs/1604.07378)), point-to-plane alignment (Chen and Medioni
+  1992), helper processes that stay open between pieces, and searches that stop when they only
+  repeat themselves: a cat that took 13 minutes takes about 70 seconds, with twice the stitches
+- **Parts are sewn on the way people do it.** They were closed flat at the seam; now they stay open
+  there, the simulation holds that edge at the size of the seam, and the body is smooth where a
+  leg was cut off (rounds go all the way around, so a body cannot have a stump on one side)
+- **Small parts are found.** Ears on a big head, a head on a short neck, cut straight across
+- **Parts are fitted to the stuffed body, not to the plan.** Each piece was within a millimetre of
+  its own part of the model, yet heads and legs ended up 2 to 5 mm off, because the stuffed body is a
+  little off the model. The body is now made first, the next parts are made just long enough to reach
+  it, and the sewing instructions count the stitches where they are once stuffed
+- **The search looks at what you can see.** The body under a leg or a head hardly counts, the neck is
+  rounded off, and the last rounds are kept small enough to close without a star of folds
+- **Only real parts are cut off.** The corner of a box is not a part, and once the rest can be made in
+  one piece nothing more is cut; before, a plain box and a large teddy bear's body were cut in two
+- **The whole toy is put together** (`crochetgen/finish3d.py`): the simulated pieces are moved to
+  where the sewing instructions put them, copies and all, and compared with the whole model.
+  `finished.png`, the first page of the PDF and the app's **Finished toy** tab show it
+
+Where the ideas come from: rounds along distance lines and crochet from 3D shapes, Edelstein et al.,
+[AmiGo](https://arxiv.org/abs/2211.01178). A graphics card was considered: it helps one very large
+simulation, but this is hundreds of small ones after each other, which suits a processor better.
+
 ## Yarn, hook and amounts
 
 Settings in a crocheter's own terms instead of gauge numbers (`crochetgen/yarn.py`):
@@ -287,8 +328,8 @@ Settings in a crocheter's own terms instead of gauge numbers (`crochetgen/yarn.p
   hook or more strands to use instead; cotton warns sooner, wool and fluffy yarns later
 - **Yarn thickness and strands**: for pictures, the thickest yarn that keeps nearly all the detail
   thinner yarn would show (the chart's cell averages are compared with the picture), within a
-  sensible number of stitches; for amigurumi, from the toy's size. When the crocheter's own yarn is
-  thinner than that, holding 2 or 3 strands is recommended
+  sensible number of stitches; for amigurumi, from the toy's size and its thinnest part. When the
+  crocheter's own yarn is thinner than that, holding 2 or 3 strands is recommended
 - **Yarn to buy**: metres, grams and balls per colour (10% spare), including tapestry's carried strands
 - **Colours**: with your own yarns (`--yarns` or the app's colour list), the best of them are used, and
   the report lists the ideal colours, how close your yarns come, and the one yarn to add (or which of
@@ -301,8 +342,8 @@ crochetgen ami --shape egg --height-cm 8 --width-cm 6 --yarn auto --out egg/    
 crochetgen ami --mesh model.stl --height-cm 10 --yarn fingering --strands auto --hook 4 --out piece/
 ```
 
-Without any of `--yarn --fibre --strands --hook --ball` the command line works as before. The app
-always uses these settings.
+Without any of `--yarn --fibre --strands --hook --ball`, `chart` uses the technique's default gauge;
+`ami` recommends the yarn and hook unless you give a `--gauge`. The app always uses these settings.
 
 ## Open and broken models
 

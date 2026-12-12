@@ -20,8 +20,10 @@ TECHNIQUES = {
     "Filet (lace picture, one colour)": "filet",
 }
 STYLES = {"Drawing, cartoon or logo": "drawing", "Photo or painting": "photo"}
-EFFORTS = {"Fast (about a minute)": "quick", "Normal (a few minutes)": "normal",
-           "Best (can take much longer)": "thorough"}
+EFFORTS = {"Quick (usually under a minute)": "quick", "Normal (a minute or two)": "normal",
+           "Thorough (several minutes)": "thorough"}
+STITCH_SIZES = {"Medium (recommended)": "medium", "Small: closer to the model, more work": "small",
+                "Big: quick to make, less detail": "big"}
 PREPARE = {"Smooth away tiny details (recommended)": "some", "Keep every detail": "none",
            "Smooth strongly (main shapes only)": "strong", "Off: use the model exactly as it is": "off"}
 SHAPES = {"Ball": "sphere", "Egg": "egg", "Oval (ellipsoid)": "ellipsoid", "Cone": "cone", "Cylinder": "cylinder"}
@@ -75,6 +77,7 @@ class Settings3D:
     yarn: object = None  # yarn.YarnSetup
     my_colors: list[tuple[str, str]] | None = None
     prepare: str = "off"  # model files: rebuild for crochet first ("none", "some", "strong") or "off"
+    stitch_size: str = "medium"  # how fine the recommended stitches are: make3d.STITCH_SIZES
 
 
 @dataclass
@@ -86,6 +89,7 @@ class Outcome:
     pdf: Path | None = None
     warnings: list[str] = field(default_factory=list)
     stopped_early: bool = False  # the person pressed Stop: the closest pattern found until then
+    finished: object = None  # finish3d.Finished: the toy with all its pieces sewn on, to turn around
 
     @property
     def alerts(self) -> list[str]:
@@ -118,7 +122,7 @@ def _gauge(g, default=None):
 
 
 def _collect(folder: Path, text: str, report: str, warnings=()) -> Outcome:
-    order = ["assembly.png", "colors.png", "compare.png", "preview.png", "chart.png", "profile.png"]
+    order = ["finished.png", "assembly.png", "colors.png", "compare.png", "preview.png", "chart.png", "profile.png"]
     pics = [folder / n for n in order if (folder / n).exists()]
     pdir = folder / "pieces"
     if pdir.is_dir():
@@ -150,7 +154,8 @@ STOPPED_NOTE = ("Stopped early when you asked: this is the closest pattern found
 def _gauge_3d(s: Settings3D):
     from ..make3d import DEFAULT_AMI_GAUGE, gauge_for
 
-    return gauge_for(s.yarn, _gauge(s.gauge, None if s.yarn is not None else DEFAULT_AMI_GAUGE), s.height_cm)
+    return gauge_for(s.yarn, _gauge(s.gauge, None if s.yarn is not None else DEFAULT_AMI_GAUGE),
+                     stitch_size=s.stitch_size, mesh=s.model, height_cm=s.height_cm)
 
 
 def prepare_3d(s: Settings3D, log=None):
@@ -159,11 +164,12 @@ def prepare_3d(s: Settings3D, log=None):
     from ..prepare3d import find_pieces, prepare
 
     say = log or (lambda *_: None)
-    gauge = _gauge_3d(s)
+    gauge, advice = _gauge_3d(s)
     say("Reading the model and rebuilding it for crochet")
     P = prepare(s.model, gauge, height_cm=s.height_cm, smooth=s.prepare if s.prepare != "off" else "none",
                 log=lambda m: say(_friendly(m)))
     find_pieces(P, gauge, log=lambda m: say(_friendly(m)))
+    P.advice = advice
     say("Done: check the pieces")
     return P
 
@@ -193,7 +199,7 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=
     say("Reading the model and closing any holes in it" if s.model else "Reading the model")
     gauge = _gauge(s.gauge, None if s.yarn is not None else DEFAULT_AMI_GAUGE)
     kw = dict(gauge=gauge, yarn_setup=s.yarn, terms=Terms(s.terms), hand=s.hand, effort=s.effort,
-              log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder)
+              log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder, stitch_size=s.stitch_size)
     if s.model:
         prep = prepared if prepared is not None else (None if s.prepare == "off" else s.prepare)
         res = make_3d(mesh=s.model, height_cm=s.height_cm, colors=s.colors, yarns=_yarns(s.yarns_file, s.my_colors),
@@ -202,7 +208,9 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=
         res = make_3d(shape=s.shape, height_cm=s.height_cm, width_cm=s.width_cm,
                       name=next((k for k, v in SHAPES.items() if v == s.shape), s.shape), **kw)
     say("Done")
-    return _collect(folder, res.pattern_text, res.report, res.warnings)
+    out = _collect(folder, res.pattern_text, res.report, res.warnings)
+    out.finished = getattr(res, "finished", None)
+    return out
 
 
 def _friendly(msg: str) -> str:
@@ -222,6 +230,8 @@ def _friendly(msg: str) -> str:
         return "Rebuilding the model for crochet: joining loose parts, smoothing tiny details"
     if m.startswith("finding the parts"):
         return "Finding the parts to make separately (legs, tail, ears, head)"
+    if m.startswith("putting the finished"):
+        return "Putting the finished pieces together"
     if m.startswith("cut off"):
         return "Splitting the model into pieces"
     return m[:1].upper() + m[1:]

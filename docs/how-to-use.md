@@ -64,8 +64,14 @@ The window has five steps on the left.
   (sc, shorter, down triangle), so curves and slopes look less like stairs. The row
   above always evens it out again, so the rows stay straight at the sides and every row
   has the same number of stitches. Measure your gauge in hdc for the right size.
-- **Accuracy** (amigurumi): *Normal* takes a few minutes. *Best* can take much
-  longer but tries harder to match the shape.
+- **Stitch size** (amigurumi): how fine the crochet is. *Medium* suits most toys: the app
+  looks at the size of the toy and at its thinnest part (a leg, a tail) and recommends a yarn
+  and hook that give both enough stitches. *Small* follows the model more closely but is more
+  work, and can mean working with thread. *Big* is quick to make, with less detail. When you
+  choose your own yarn or hook in step 3, that decides the stitch size and this setting is
+  switched off.
+- **Accuracy** (amigurumi): how long the app searches for the closest pattern. *Normal*
+  takes a minute or two. *Thorough* takes several minutes and tries harder.
 - **Prepare for crochet** (3D model files): models from the internet are made for screens
   and 3D printers, not yarn. They often come in loose or overlapping parts (paws floating
   just under the legs, a head pushed into a body) and have details far smaller than a
@@ -78,7 +84,9 @@ The window has five steps on the left.
 - After you press **Make the pattern** for a model file, the **Check the model** tab shows the
   model as it is next to how it will be crocheted, with each piece in its own colour. Press
   **Looks good: make the pattern** to go on, or **Change the settings** to try another
-  Prepare for crochet setting or size.
+  Prepare for crochet setting or size. The text below the picture says how big the stitches
+  will be and about how many there are. If the thinnest part would get too few stitches to
+  look right, it also says how big the toy should be instead.
 - While an amigurumi is being made, the **Watch it work** tab shows your model next to
   the closest crocheted shape found so far (simulated and stuffed), how many patterns
   have been tested and about how long is left. Drag the shapes to turn them. If the
@@ -128,8 +136,12 @@ open and do something else; it won't freeze.
 
 ## Reading the result
 
-On the right are three tabs:
+On the right are these tabs:
 - **Pattern**: the written pattern, round by round or row by row.
+- **Finished toy** (3D models): how the toy should look when every piece is crocheted,
+  stuffed and sewn on, next to your model. Drag to turn it. Slide **Pulled apart** to see
+  where each piece goes, and tick **Give each piece its own colour** to tell them apart. The
+  line below says how far the finished toy is from the model on average.
 - **Pictures**: the chart (flat patterns), or the finished toy as the app expects it
   to look once stuffed. Big toys are made in **pieces** (body, head, arms, ears…).
   One picture shows where each piece is sewn on.

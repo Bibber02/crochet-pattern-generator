@@ -11,6 +11,9 @@ the magic ring at its tip, and sewn on where it meets the rest. So:
    before the lines split in two.
 3. Cut the smallest such part off along that distance line, close both openings with a cap,
    and repeat on what is left until it can be crocheted as one piece.
+4. A cut leaves a stump. A crocheter makes a smooth body and a leg that reaches it, so the stump
+   is smoothed into the body (``smooth_stump``) and the part made that much longer (``reach``).
+   This matters for the fit: rounds go all the way around, so a body can't have a stump on one side.
 
 Each cut is remembered as a join: where on the remaining surface the part is sewn on.
 """
@@ -43,6 +46,7 @@ class Piece:
     tip: int | None  # vertex to start at (the tip of a part), None for the main piece
     cap: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # vertices of its sewing end
     label: str = ""
+    uncapped: tuple | None = field(default=None, repr=False)  # (vertices, faces, end loop) before the cap
 
 
 @dataclass
@@ -50,6 +54,10 @@ class Split:
     pieces: list[Piece]
     joins: list[Join]
     notes: list[str] = field(default_factory=list)
+
+
+STUMP = 1.0  # how far around a cut the body is smoothed, as a multiple of the part's radius
+NECK = 0.35  # the same for a head: less, as the shoulders are part of the body's shape
 
 
 # ------------------------------------------------------------------ helpers
@@ -172,36 +180,48 @@ def find_neck(surf: Surface, gauge: Gauge, *, narrow: float = 0.85, head: float 
     clearly wider than the neck; the head is at least ``head`` times as wide as the body, so the
     top of a bowling pin is not taken for a head. Returns (GeoTarget from the tip, distance
     from the tip to the narrowest point of the neck) or None."""
-    best = None
-    for v in tips(surf, 0.2 * gauge.stitch_h_cm)[:8]:
+    def neck_from(v: int):
         t = GeoTarget(surf, v, gauge)
         if t.branches:
-            continue
+            return None
         w = max(1, int(round(gauge.stitch_h_cm / (t.fine[1] - t.fine[0]))))
         L = np.convolve(np.r_[[t.lengths[0]] * w, t.lengths, [t.lengths[-1]] * w], np.ones(2 * w + 1) / (2 * w + 1),
                         mode="valid")
         n = len(L)
         peaks = [i for i in range(2 * w, n // 2) if L[i] >= L[max(0, i - 2 * w):i + 2 * w + 1].max()]
         if not peaks:
-            continue
+            return None
         i_head = peaks[0]  # the first widest point: the head
         after = np.nonzero(L[i_head:] > L[i_head])[0]
         if len(after) == 0:
-            continue
+            return None
         i_up = i_head + int(after[0])
         if i_up - i_head < 2:
-            continue
+            return None
         i_neck = i_head + int(np.argmin(L[i_head:i_up]))
         neck, widest_head, widest_body = L[i_neck], L[i_head], L[i_neck:].max()
         if neck > narrow * widest_head or widest_body < 1.15 * neck or widest_head < head * widest_body:
-            continue
+            return None
         lv = float(t.fine[i_neck])
         area = float(surf.face_areas[(t.phi[surf.F] < lv).all(axis=1)].sum())
         if area > 0.45 * surf.area or neck < 6 * gauge.stitch_w_cm or lv < 2 * gauge.stitch_h_cm:
-            continue
-        if best is None or neck / widest_head < best[2]:
-            best = (t, lv, neck / widest_head)
-    return None if best is None else best[:2]
+            return None
+        return t, lv, neck / widest_head, neck
+
+    found = [z for z in map(neck_from, tips(surf, 0.2 * gauge.stitch_h_cm)[:8]) if z is not None]
+    if not found:
+        return None
+    t, lv, _, around = min(found, key=lambda z: z[2])
+    # the rounds started from a tip, which may be off to one side and so cut the neck at a slant:
+    # of other start points on the head, the one with the shortest way around the neck is straight
+    from .optimize3d import fps_seeds
+
+    head_v = np.flatnonzero(t.phi < 0.8 * lv)
+    for v in fps_seeds(surf, 14, first=[int(head_v[np.argmin(t.phi[head_v])])], among=head_v)[1:]:
+        z = neck_from(v)
+        if z is not None and z[3] < 0.995 * around:
+            t, lv, _, around = z
+    return t, lv
 
 
 # ------------------------------------------------------------------ cutting
@@ -348,25 +368,134 @@ def cap(V: np.ndarray, F: np.ndarray, loop: np.ndarray, detail: float) -> tuple[
     # shape the inside of the cap as a thin plate (biharmonic) held by the opening and the ring of
     # surface just outside it, so it continues the surrounding surface smoothly instead of
     # lying flat across the hole
+    return _thin_plate(V2, F2, inner), F2, np.r_[loop, inner]
+
+
+def _thin_plate(V: np.ndarray, F: np.ndarray, free_v: np.ndarray) -> np.ndarray:
+    """Move the points ``free_v`` so the surface there bends as little as it can, joining on
+    smoothly to the rest, which stays where it is."""
     from scipy.sparse.linalg import spsolve
 
-    nV = len(V2)
-    A = sp.coo_matrix((np.ones(3 * len(F2)), (np.r_[F2[:, 0], F2[:, 1], F2[:, 2]],
-                                               np.r_[F2[:, 1], F2[:, 2], F2[:, 0]])),
-                      shape=(nV, nV)).tocsr()
+    n = len(V)
+    A = sp.coo_matrix((np.ones(3 * len(F)), (F.T.ravel(), np.roll(F, -1, axis=1).T.ravel())), shape=(n, n)).tocsr()
     A = ((A + A.T) > 0).astype(float)
-    deg = np.asarray(A.sum(axis=1)).ravel()
-    Lap = sp.diags(deg) - A
+    Lap = sp.diags(np.asarray(A.sum(axis=1)).ravel()) - A
     L2 = (Lap @ Lap).tocsr()
-    free = np.zeros(nV, dtype=bool)
-    free[inner] = True
-    fixed = ~free
-    rhs = -(L2[free][:, fixed] @ V2[fixed])
+    free = np.zeros(n, dtype=bool)
+    free[free_v] = True
+    rhs = -(L2[free][:, ~free] @ V[~free])
+    out = V.copy()
     try:
-        V2[free] = np.column_stack([spsolve(L2[free][:, free].tocsc(), rhs[:, k]) for k in range(3)])
-    except Exception:  # fall back to the flat cap
-        pass
-    return V2, F2, np.r_[loop, inner]
+        x = np.column_stack([spsolve(L2[free][:, free].tocsc(), rhs[:, k]) for k in range(3)])
+    except Exception:
+        return out
+    if np.isfinite(x).all():
+        out[free] = x
+    return out
+
+
+def smooth_stump(V: np.ndarray, F: np.ndarray, cap_v: np.ndarray, loop: np.ndarray, reach_cm: float) -> np.ndarray:
+    """Flatten what a cut-off part leaves behind: the cap and everything within ``reach_cm`` along
+    the surface from the cut's edge continue the surface around them."""
+    from scipy.sparse.csgraph import dijkstra
+
+    e = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    n = len(V)
+    w = np.maximum(np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1), 1e-9)
+    # every edge is in two faces: keep one length for it, not their sum
+    i, j = np.minimum(e[:, 0], e[:, 1]), np.maximum(e[:, 0], e[:, 1])
+    _, k = np.unique(i * n + j, return_index=True)
+    A = sp.coo_matrix((w[k], (i[k], j[k])), shape=(n, n)).tocsr()
+    d = dijkstra(A, directed=False, indices=loop, min_only=True, limit=reach_cm)
+    free = np.isfinite(d)
+    free[cap_v] = True
+    if free.sum() > 0.4 * n:
+        return V
+    return _thin_plate(V, F, np.flatnonzero(free))
+
+
+def reach(V: np.ndarray, F: np.ndarray, loop: np.ndarray, onto: tuple[np.ndarray, np.ndarray],
+          detail: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Make a part longer at its cut end ``loop``, straight on up to the surface ``onto``. Returns
+    the new vertices, faces and end, and how much longer it is."""
+    from .compare3d import to_mesh
+
+    P = V[loop]
+    way = _outward(P, V)
+    Q = P
+    for _ in range(4):
+        _, at, _ = to_mesh(Q, *onto, k=24)
+        Q = Q + ((at - Q) @ way).mean() * way
+    _, Q, _ = to_mesh(Q, *onto, k=24)
+    for _ in range(3):  # the nearest points bunch up where the body is hollow: spread them evenly
+        Q = 0.25 * np.roll(Q, 1, axis=0) + 0.5 * Q + 0.25 * np.roll(Q, -1, axis=0)
+    gap = float(np.linalg.norm(Q - P, axis=1).mean())
+    if gap < 0.25 * detail:
+        return V, F, loop, 0.0
+    k = max(1, int(round(gap / detail)))
+    m, n = len(loop), len(V)
+    rings = [loop] + [np.arange(n + j * m, n + (j + 1) * m) for j in range(k)]
+    V = np.vstack([V] + [P + (j + 1) / k * (Q - P) for j in range(k)])
+    faces = [F]
+    for a, b in zip(rings[:-1], rings[1:]):
+        a1, b1 = np.roll(a, -1), np.roll(b, -1)
+        faces += [np.column_stack([a1, a, b]), np.column_stack([a1, b, b1])]
+    return V, np.vstack(faces).astype(np.int64), rings[-1], gap
+
+
+def end_gap(p: Piece, onto: tuple[np.ndarray, np.ndarray]) -> float:
+    """How much longer (or shorter, below 0) a part has to be, straight on at its cut end, to touch
+    the surface ``onto``, cm."""
+    from .compare3d import to_mesh
+
+    V, F, loop = p.uncapped
+    P = V[loop]
+    way = _outward(P, V)
+    by = 0.0
+    for _ in range(4):
+        _, at, _ = to_mesh(P + by * way, *onto, k=12)
+        by += float(((at - P) @ way).mean()) - by
+    return by
+
+
+def _outward(P: np.ndarray, V: np.ndarray) -> np.ndarray:
+    """The direction straight out of an opening with edge points ``P``."""
+    c = P.mean(axis=0)
+    way = np.cross(P - c, np.roll(P, -1, axis=0) - c).sum(axis=0)
+    way /= max(np.linalg.norm(way), 1e-12)
+    return -way if way @ (c - V.mean(axis=0)) < 0 else way
+
+
+def set_length(p: Piece, level: float, by: float) -> None:
+    """Make a part that is left open ``by`` cm longer or shorter at its sewing end, which was
+    ``level`` cm along the surface from its tip."""
+    if p.uncapped is None or p.tip is None:
+        return
+    old = p.surf
+    V, F = old.V, old.F
+    if by > 0:
+        V, F, loop = p.uncapped
+        detail = old.mean_edge()
+        k, m, n = max(1, int(round(by / detail))), len(loop), len(V)
+        way = _outward(V[loop], V)
+        rings = [loop] + [np.arange(n + j * m, n + (j + 1) * m) for j in range(k)]
+        faces = [F]
+        for a, b in zip(rings[:-1], rings[1:]):
+            a1, b1 = np.roll(a, -1), np.roll(b, -1)
+            faces += [np.column_stack([a1, a, b]), np.column_stack([a1, b, b1])]
+        V = np.vstack([V] + [V[loop] + (j + 1) / k * by * way for j in range(k)])
+        V, F, p.cap = cap(V, np.vstack(faces).astype(np.int64), rings[-1], detail)
+    p.surf = Surface(V, F, warnings=old.warnings, paint=old.paint)
+    phi = p.surf.geodesic(p.tip)
+    p.surf.opening = level + by
+    p.surf.hidden = (phi[p.surf.F] >= p.surf.opening - 1e-9).all(axis=1)
+    closing = np.zeros(len(p.surf.V), dtype=bool)
+    closing[p.cap] = True
+    p.surf.hidden |= closing[p.surf.F].all(axis=1)
+    if old.covered is not None:  # the faces from before come first
+        p.surf.covered = np.zeros(len(p.surf.F), dtype=bool)
+        n = min(len(old.F), len(p.surf.F)) if by <= 0 else len(p.uncapped[1])
+        p.surf.covered[:n] = old.covered[:n]
 
 
 # ------------------------------------------------------------------ the whole split
@@ -384,8 +513,8 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
     smallest first, until the rest is one piece.
 
     ``limbs``: parts already found another way (``prepare3d.limb_parts``), as (tip point,
-    distance from the tip to where it meets the rest): these are cut off first, each where it
-    meets the rest, even when the rounds would not split there (legs close together, a tail
+    distance from the tip to where it meets the rest, whether to mention it when it is too small
+    to make): these are cut off first, each where it meets the rest, even when the rounds would not split there (legs close together, a tail
     along the body)."""
     say = log or (lambda *_: None)
     if genus(surf) > 0:
@@ -400,37 +529,47 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
     h, w = gauge.stitch_h_cm, gauge.stitch_w_cm
 
     def big_enough(t: GeoTarget, lv: float, slack: float = 1.0) -> bool:
-        return lv >= 2 * h and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w * slack
+        return lv >= 2 * h * slack ** 2 and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w * slack
 
-    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray) -> None:
+    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP) -> None:
+        """The part is sewn onto a smooth body, rather than onto the stump it leaves: ``smooth``, how
+        far around the cut the body is smoothed, as a multiple of the part's radius."""
         nonlocal rest
         (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, t.phi, lv)
+        Vr, Fr, cap_r = cap(Vr, Fr, lr, detail)
         loop_pts = Vr[lr].copy()
+        Vr = smooth_stump(Vr, Fr, cap_r, lr, smooth * loop_length(loop_pts) / (2 * np.pi))
+        Vp, Fp, lp, longer = reach(Vp, Fp, lp, (Vr, Fr), detail)
+        lv += longer
+        loop_pts = Vp[lp].copy()
+        before = (Vp, Fp, lp)
         Vp, Fp, cap_p = cap(Vp, Fp, lp, detail)
-        Vr, Fr, _ = cap(Vr, Fr, lr, detail)
         tip_new = int(np.argmin(np.linalg.norm(Vp - tip_pt, axis=1)))
-        pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p))
+        pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p, uncapped=before))
         joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv))
         say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
         rest = Surface(Vr, Fr, paint=surf.paint)
 
-    for tip_pt, lv in limbs:  # smallest first
+    for tip_pt, lv, sure in limbs:  # smallest first
         v = int(np.argmin(np.linalg.norm(rest.V - tip_pt, axis=1)))
         t = GeoTarget(rest, v, gauge)
         if t.branches and t.fine[int(np.argmax(t.n_loops > 1))] < lv:
             continue  # it splits before it meets the body (two parts grown together): see below
         # (prepare3d made thin parts about 6 stitches around already: allow for measuring)
         if not big_enough(t, lv, slack=0.85):
-            small.append(rest.V[v].copy())
+            if sure:
+                small.append(rest.V[v].copy())
             continue
         cut(t, lv, rest.V[v].copy())
     if len(pieces) >= 2:  # an animal or a doll: its head is made on its own too, cut at the neck
-        neck = find_neck(rest, gauge)
+        neck = find_neck(rest, gauge, narrow=0.93)  # with legs or ears it is one: a shallow neck will do
         if neck is not None:
             t, lv = neck
-            cut(t, lv, rest.V[t.seed].copy())
+            cut(t, lv, rest.V[t.seed].copy(), smooth=NECK)  # the shoulders stay
 
     for _ in range(max_rounds):
+        if not needs_split(rest, gauge):
+            break  # it can be made in one piece: what is left are corners and bumps, not parts
         # the parts, judged on the model as it is now: every one whose rounds split further on
         parts = []
         for v in tips(rest, 0.2 * h)[:24]:
@@ -458,7 +597,7 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
                 continue
             cut(t, lv, tip_pt)
             cut_any = True
-        if not cut_any or not needs_split(rest, gauge):
+        if not cut_any:
             break
     if needs_split(rest, gauge):
         raise ValueError(
@@ -490,8 +629,8 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
 
 def _label(pieces: list[Piece], joins: list[Join]) -> None:
     """Name pieces as a crocheter would: the largest is the body; a part reaching down to the
-    floor is a leg, one at the back a tail, a small one on top an ear, a large one on top the
-    head; with where it sits (the model's axes: z up, x to the right, y to the back)."""
+    floor is a leg (with two legs, one at the side is an arm), one at the back a tail, a small one on top an ear, a large one on top (or one
+    that has ears of its own) the head; with where it sits (the model's axes: z up, x to the right, y to the back)."""
     areas = [p.surf.area for p in pieces]
     main = int(np.argmax(areas))
     V0 = pieces[main].surf.V
@@ -523,12 +662,15 @@ def _label(pieces: list[Piece], joins: list[Join]) -> None:
                 sides.append("right" if where[0] > leg_x else "left")
         elif _is_tail(where, d, tip):
             kind = "tail"
-        elif d[2] > 0.3 and p.surf.area > 0.25 * areas[main]:
+        elif d[2] > 0.3 and (p.surf.area > 0.25 * areas[main] or any(j.parent == i for j in joins)):
             kind = "head"
         elif d[2] > 0.3 and p.surf.area < 0.1 * areas[main]:
             kind = "ear"
             if abs(d[0]) > 0.15:
                 sides.append("right" if d[0] > 0 else "left")
+        elif 1 <= len(legs) <= 2 and abs(d[0]) > 0.5 and d[2] > -0.3:
+            kind = "arm"
+            sides.append("right" if d[0] > 0 else "left")
         else:
             kind = "part"
             if abs(d[2]) > 0.5:

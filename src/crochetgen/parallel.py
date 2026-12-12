@@ -36,6 +36,49 @@ def _single_threaded_children():
                 os.environ[k] = v
 
 
+class _Pool:
+    """Helper processes that stay open between calls: starting one takes a second or more on
+    Windows, as it has to load the maths libraries again."""
+
+    def __init__(self, jobs: int | None):
+        self.jobs = default_jobs() if jobs is None else jobs
+        self.ex: ProcessPoolExecutor | None = None
+
+    def map(self, fn, items) -> list:
+        from . import live
+
+        if self.ex is None:
+            watch = live.active()  # the app is watching: the workers report their progress to it
+            init = dict(zip(("initializer", "initargs"), watch.worker_args())) if watch is not None else {}
+            self.ex = ProcessPoolExecutor(self.jobs, mp_context=multiprocessing.get_context("spawn"), **init)
+        with _single_threaded_children():  # processes start as work comes in
+            waiting = [self.ex.submit(fn, x) for x in items]
+        return [w.result() for w in waiting]
+
+    def close(self) -> None:
+        if self.ex is not None:
+            self.ex.shutdown(wait=True, cancel_futures=True)
+
+
+_shared: _Pool | None = None
+
+
+@contextmanager
+def pool(jobs: int | None = None):
+    """Keep the same helper processes for every ``pmap`` inside. Can be nested: the outermost
+    one counts."""
+    global _shared
+    if _shared is not None:
+        yield
+        return
+    _shared = _Pool(jobs)
+    try:
+        yield
+    finally:
+        p, _shared = _shared, None
+        p.close()
+
+
 def pmap(fn, items, jobs: int | None = None) -> list:
     """``[fn(x) for x in items]``, spread over ``jobs`` processes (``fn`` must be a top-level
     function and the items picklable)."""
@@ -45,9 +88,7 @@ def pmap(fn, items, jobs: int | None = None) -> list:
     jobs = default_jobs() if jobs is None else jobs
     if jobs <= 1 or len(items) <= 1 or live.stopped():  # after Stop each job is one quick simulation:
         return [fn(x) for x in items]               # starting helper processes would take longer
-    watch = live.active()  # the app is watching: the workers report their progress to it
-    init = dict(zip(("initializer", "initargs"), watch.worker_args())) if watch is not None else {}
-    with _single_threaded_children(), ProcessPoolExecutor(min(jobs, len(items)),
-                                                              mp_context=multiprocessing.get_context("spawn"),
-                                                              **init) as ex:
-        return list(ex.map(fn, items))
+    if _shared is not None:
+        return _shared.map(fn, items)
+    with pool(min(jobs, len(items))):
+        return _shared.map(fn, items)

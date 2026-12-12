@@ -57,6 +57,51 @@ def test_gather_3d_settings(win):
     assert s.model == "/x/bear.ply" and s.gauge == (22, 24) and s.colors is None
 
 
+def test_stitch_size_setting(win):
+    win.kind_3d.setChecked(True)
+    win.src_model.setChecked(True)
+    win.model.setText("/x/bear.ply")
+    (_, s), problem = win.gather()
+    assert problem is None and s.stitch_size == "medium"  # what most people want, without choosing
+    win.stitch_size.setCurrentIndex(1)
+    assert win.gather()[0][1].stitch_size == list(jobs.STITCH_SIZES.values())[1] != "medium"
+    win.hook.setCurrentIndex(3)  # an own hook decides how big the stitches are
+    assert not win.stitch_size.isEnabled()
+    win.hook.setCurrentIndex(0)
+    assert win.stitch_size.isEnabled()
+
+
+def test_finished_toy_tab(win, qapp, tmp_path):
+    """The finished toy is shown next to the model, and can be pulled apart."""
+    trimesh = pytest.importorskip("trimesh")
+    import numpy as np
+
+    from crochetgen.finish3d import Finished, Placed
+
+    def ball(r, at):
+        m = trimesh.creation.icosphere(subdivisions=2, radius=r)
+        return np.asarray(m.vertices, float) + at, np.asarray(m.faces)
+
+    V, F = ball(2.0, [0, 0, 0])
+    W, K = ball(1.0, [0, 0, 2.6])
+    grey = lambda X: np.full((len(X), 3), 150.0)
+    toy = Finished((np.vstack([V, W]), np.vstack([F, K + len(V)])),
+                   [Placed(0, "A", "body", V, F, grey(V)),
+                    Placed(1, "B", "head", W, K, grey(W), apart=np.array([0, 0, 2.0]))], 5.6, 0.05, 0.1)
+    assert win.tabs.indexOf(win.finished_panel) < 0
+    win.show_outcome(jobs.Outcome(tmp_path, "Rnd 1", "report", [], None, finished=toy))
+    assert win.tabs.currentWidget() is win.finished_panel
+    panel = win.finished_panel
+    assert "0.5 mm" in panel.info.text() and panel.by_piece.isChecked()  # no colours: the pieces get their own
+    before = panel.view.panels[1].V.copy()
+    panel.apart.setValue(100)
+    moved = panel.view.panels[1].V - before
+    assert moved[:, 2].max() == pytest.approx(2.0) and np.abs(moved[:, 2]).min() == pytest.approx(0)
+    panel.grab()  # draws without errors
+    win.show_outcome(jobs.Outcome(tmp_path, "Rnd 1", "report", [], None))  # the next pattern is flat
+    assert win.tabs.indexOf(win.finished_panel) < 0
+
+
 def test_gather_2d_picture_style_and_smooth_edges(win):
     win.kind_flat.setChecked(True)
     win.picture.setText("/x/card.png")

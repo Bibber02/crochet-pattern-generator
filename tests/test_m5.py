@@ -94,7 +94,8 @@ def test_surface_fit_aligns_a_turned_copy(sphere_surface):
     sim = SimResult(moved, target.F, [], 0, None, 0.0, 0.0, True, 0)
     fit, X, vd = surface_fit(target, sim)
     assert fit.shape_err_mean < 0.003 and abs(fit.height_err) < 0.01
-    assert np.abs(X - target.V).max() < 0.1
+    # the shape looks the same after half a turn about each axis, so its points can end up on others
+    assert vd.max() < 0.05
 
 
 def test_branching_model_is_refused(tmp_path):
@@ -194,7 +195,8 @@ def test_curvature_spacing_ends_where_distance_lines_jump():
     ring = lambda z, r: np.c_[r * np.cos(ang), r * np.sin(ang), np.full(48, z)]
     zs = [0.5, 1.0, 1.5, 6.0, 6.5, 7.0]  # a jump of 4.5 cm between the 3rd and 4th line
     t.surf = Surface(np.array([[0, 0, 0.0], [0, 0, 7.5]]), np.zeros((0, 3), dtype=int))
-    t.seed, t.top, t.D = 0, 1, 7.5
+    t.seed, t.top, t.D, t.open = 0, 1, 7.5, False
+    t.end_pts = t.surf.V[[1]]
     t.fine = np.array(zs)
     t._pts = [ring(z, 1.0) for z in zs]
     lv = t.levels(0.5, "curvature")

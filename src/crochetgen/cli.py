@@ -79,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--width-cm", type=float, help="widest diameter (sphere: the diameter)")
     m.add_argument("--height-cm", type=float, help="height; for a 3D model its longest dimension")
     m.add_argument("--gauge", help="stitches x rounds per 10 cm from your swatch, e.g. 18x20")
+    m.add_argument("--stitch-size", choices=["big", "medium", "small"], default="medium",
+                   help="how fine the recommended stitches are when you give no gauge, yarn or hook: small "
+                        "follows the model more closely but is more work")
     m.add_argument("--method", choices=["auto", "geodesic", "profile"], default="auto",
                    help="3D model: geodesic = rounds along distance lines (any closed shape), profile = round "
                         "around one axis, auto = try both and keep the closer result")
@@ -95,8 +98,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="left-handed crochet mirrors the piece: matters for lopsided 3D models")
     m.add_argument("--iterations", type=int, default=10, help="simulate-and-refine passes (more = slower, better)")
     m.add_argument("--effort", choices=["quick", "normal", "thorough"], default="normal",
-                   help="3D model: how hard to search (start points, optimizer budget). quick ~1 min, "
-                        "normal a few minutes, thorough up to half an hour for a large piece")
+                   help="3D model: how hard to search (start points, optimizer budget). quick usually "
+                        "under a minute, normal a minute or two, thorough several minutes")
     m.add_argument("--stitches", choices=["sc", "mixed"], default="sc",
                    help="3D model: mixed lets the optimizer use taller stitches (hdc, dc) where they help")
     m.add_argument("--pieces", choices=["auto", "split", "one"], default="auto",
@@ -250,8 +253,13 @@ def _ami(a) -> int:
     from .chart2d import Yarn
 
     try:
+        setup = _yarn_setup(a)
+        if setup is None and gauge is None:
+            from .yarn import YarnSetup
+
+            setup = YarnSetup()  # recommend the yarn and hook, rather than assume a stitch size
         yarns3d = Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None
-        res = make_3d(yarn_setup=_yarn_setup(a), shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
+        res = make_3d(yarn_setup=setup, stitch_size=a.stitch_size, shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
                       gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,

@@ -35,8 +35,8 @@ class Calibration:
     gauge: str = "18x20"
     target_strain: float = 0.05
     compression: float = 0.5
-    shear: float = 0.0
-    bend: float = 0.0
+    shear: float = S.FABRIC["shear"]
+    bend: float = S.FABRIC["bend"]
     row_height_scale: float = 1.0  # real round height / height from the flat swatch
     fitted_error: float | None = None  # mean relative size error on the test pieces after fitting
 
@@ -143,7 +143,7 @@ def fit(measurements: str | Path, *, log=None, max_evals: int = 120) -> Calibrat
         say(f"  {asdict(cal)} -> rms error {np.sqrt(np.mean(np.square(err))) * 100:.1f}%")
         return out
 
-    x0 = np.array([0.05, 0.5, 0.1, 0.02, 1.0])
+    x0 = np.array([0.05, 0.5, saved["shear"], saved["bend"], 1.0])
     res = minimize(loss, x0, method="Nelder-Mead",
                    options={"maxfev": max_evals, "xatol": 1e-3, "fatol": 1e-6,
                             "initial_simplex": np.vstack([x0] + [x0 + np.eye(5)[i] * s for i, s in

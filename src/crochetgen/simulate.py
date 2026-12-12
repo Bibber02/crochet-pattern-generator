@@ -4,13 +4,26 @@ Each stitch becomes a point. Springs join stitches next to each other in a
 round (rest length = stitch width) and each stitch to the stitch(es) it is
 worked into (rest length = stitch height). The surface between rounds is
 triangulated, and stuffing is modelled as pressure that pushes the surface
-outward, balanced by the springs. The shape is the minimum of
+outward, balanced by the fabric. The shape is the minimum of
 
-    spring energy - pressure x enclosed volume
+    stretching + shearing + bending - pressure x enclosed volume
 
-found with L-BFGS. Pressure is tuned so stitches stretch by a few percent on
-average, about what firm stuffing does. This is the same idea as Greer and
-Mould (2025), who found such models match real crocheted pieces well.
+- *Stretching*: the stitch springs. Fabric bunches up more easily than it stretches.
+- *Shearing*: diagonal springs across each stitch (Provot 1995).
+- *Bending*: crochet is thick, so it resists folds. Three stitches in a line want to stay as
+  curved as they were made: straight up the piece, and around a round of n stitches turning
+  by 1/n of a full turn at each. Without this the same pattern can settle into several
+  different shapes (wrinkled one way or another), and which one came out depended on the solver.
+
+Pressure is tuned so stitches stretch by a few percent on average, about what firm
+stuffing does. Edge lengths plus a curvature term is also what Greer and Mould (2025) use to
+predict real crocheted pieces (they found them similar, not identical, and use no pressure:
+that part is ours).
+
+The minimum is found with L-BFGS, started from the inverse of the stitch network's own
+stiffness (its Laplacian) instead of the identity, as Liu, Bouaziz and Kavan (2017) do for
+elastic bodies: a push on one stitch is felt through the whole piece at once instead of
+travelling one stitch per step. It needs about ten times fewer steps.
 """
 
 from __future__ import annotations
@@ -18,7 +31,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import minimize
+import scipy.sparse as sp
+from scipy.sparse.linalg import splu
 
 from .chart2d import Gauge
 from .graph import build_graph
@@ -27,11 +41,15 @@ from .pattern import Pattern, RowKind
 # Stitch heights relative to sc: starting points, to be calibrated on real swatches.
 HEIGHT = {"sc": 1.0, "inc": 1.0, "dec": 1.0, "hdc": 1.5, "dc": 2.0, "slst": 0.4}
 
-# Fabric stiffness beyond the stitch springs, relative to them (mass-spring cloth, Provot 1995):
-# ``shear`` resists stitches sliding past each other (diagonal springs across each stitch),
-# ``bend`` resists folding (springs that skip one stitch, along the round and up the piece).
-# 0 = the milestone 4 model. Set from measured test pieces with ``crochetgen calibrate``.
-FABRIC = {"shear": 0.0, "bend": 0.0}
+# Fabric stiffness beyond the stitch springs, relative to them.
+# ``shear``: stitches sliding past each other. ``bend``: folding; for a solid sheet as thick as t
+# and stitches as wide as w it is (t / w)^2 / 12, and single crochet is nearly as thick as it is
+# wide. Fit to measured test pieces with ``crochetgen calibrate``.
+FABRIC = {"shear": 0.1, "bend": 0.05}
+
+# How exactly the balance of forces is solved: the largest force left on any stitch, as a
+# fraction of the force that stretches one stitch by its own width.
+TOLERANCE = 2e-4
 
 
 @dataclass
@@ -46,6 +64,7 @@ class SimResult:
     converged: bool
     iterations: int
     aux: dict | None = None  # springs and pressure at the solution, for gradients
+    graph: object = None  # the pattern's stitch graph
 
     def profile(self) -> tuple[np.ndarray, np.ndarray]:
         """(radius, height) per round, with the poles, measured about the shape's own axis."""
@@ -76,53 +95,59 @@ class SimResult:
         return "\n".join(lines) + "\n"
 
 
-def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, height=None):
-    """Springs and surface triangles. ``round_scale``: per round, multiplies the stitch width
-    (a stand-in for a fractional stitch count); ``height``: per stitch, multiplies the sc
-    height (default: from the stitch kind)."""
+STITCH, STEM, HELPER, SHEAR, BEND = range(5)  # kinds of spring (``aux["kind"]``)
+
+
+def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, height=None, rim=None):
+    """The fabric and its surface triangles.
+
+    Everything elastic is a "spring" on a weighted sum of points: ``|G x|`` wants to be ``rest``
+    with stiffness ``stiff``. For a spring between two points the weights are +1 and -1; for
+    bending they are those of a second difference along three stitches in a line. So the
+    energy, its gradient and its Hessian need one formula only.
+
+    ``round_scale``: per round, multiplies the stitch width (a stand-in for a fractional stitch
+    count); ``height``: per stitch, multiplies the sc height (default: from the stitch kind).
+    ``rim``: where the last round's stitches are sewn on, for a piece that is left open."""
     g = build_graph(pattern)
     if not pattern.rows or pattern.rows[0].kind is not RowKind.MAGIC_RING:
         raise ValueError("the simulator needs a pattern worked in the round from a magic ring")
     w, h = gauge.stitch_w_cm, gauge.stitch_h_cm
     n = len(g.stitches)
-    bottom = n
-    top = n + 1
+    bottom, top = n, n + 1
+    rounds = g.rows
+    hgt = h * np.array([height[st.id] if height is not None else HEIGHT.get(st.kind, 1.0) for st in g.stitches])
+    widths = [w * (round_scale[ri] if round_scale is not None else 1.0) for ri in range(len(rounds))]
+    ks, kb = FABRIC.get("shear", 0.0), FABRIC.get("bend", 0.0)
+
     edges, rest, stiff, kind, owner = [], [], [], [], []
 
-    def spring(i, j, length, k=1.0, kd=2, who=-1):
-        edges.append((i, j))
-        rest.append(length)
-        stiff.append(k)
-        kind.append(kd)
-        owner.append(who)
+    def springs(i, j, length, k, kd, who):
+        i, j = np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64)
+        edges.append(np.column_stack([i, j]))
+        for lst, v, t in ((rest, length, float), (stiff, k, float), (kind, kd, np.int64), (owner, who, np.int64)):
+            lst.append(np.broadcast_to(np.asarray(v, dtype=t), len(i)))
 
-    rounds = g.rows
     for ri, row in enumerate(rounds):
-        m = len(row)
-        ws = w * (round_scale[ri] if round_scale is not None else 1.0)
-        for k in range(m):
-            spring(row[k], row[(k + 1) % m], ws, kd=0, who=ri)
-    for st in g.stitches:
-        hf = height[st.id] if height is not None else HEIGHT.get(st.kind, 1.0)
-        for b in st.base:
-            spring(st.id, b, h * hf, kd=1, who=st.id)
-    for i in rounds[0]:
-        hf = height[i] if height is not None else HEIGHT.get(g.stitches[i].kind, 1.0)
-        spring(bottom, i, h * hf, kd=1, who=i)  # stems of the first round meet in the tight magic ring
+        springs(row, np.roll(row, -1), widths[ri], 1.0, STITCH, ri)
+    up = [(st.id, b) for st in g.stitches for b in st.base] + [(bottom, i) for i in rounds[0]]
+    who = np.array([a if a != bottom else b for a, b in up])
+    up = np.array(up)
+    springs(up[:, 0], up[:, 1], hgt[who], 1.0, STEM, who)  # the first round's stems meet in the magic ring
     last = rounds[-1]
     if closed:
-        for i in last:
-            spring(top, i, 0.3 * w)  # weave through the last round and pull tight
-    else:
-        rim_r = len(last) * w / (2 * np.pi)
-        for i in last:
-            spring(top, i, rim_r, 0.05)  # weak: only keeps the open edge from collapsing
+        springs([top] * len(last), last, 0.3 * w, 1.0, HELPER, -1)  # weave through the last round, pull tight
+    elif rim is not None:  # sewn on: the edge keeps the size and shape of the seam
+        springs([top] * len(last), last, np.linalg.norm(rim - np.mean(rim, axis=0), axis=1), 4.0, HELPER, -1)
+    else:  # weak: only keeps the open edge from collapsing
+        springs([top] * len(last), last, len(last) * w / (2 * np.pi), 0.05, HELPER, -1)
 
     tris = []
     ring = rounds[0]
     for k in range(len(ring)):
         tris.append((bottom, ring[(k + 1) % len(ring)], ring[k]))
-    for row in rounds[1:]:
+    diag, diag_at = [], []
+    for ri, row in enumerate(rounds[1:], start=1):
         m = len(row)
         for k in range(m):
             s, t = g.stitches[row[k]], g.stitches[row[(k + 1) % m]]
@@ -134,26 +159,73 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
             else:
                 tris.append((a, b, t.id))
                 tris.append((a, t.id, s.id))
+                diag += [(s.id, b), (t.id, a)]
+                diag_at += [(ri, hgt[t.id]), (ri, hgt[s.id])]
     for k in range(len(last)):
         tris.append((last[k], last[(k + 1) % len(last)], top))
-    ks, kb = FABRIC.get("shear", 0.0), FABRIC.get("bend", 0.0)
-    if ks > 0 or kb > 0:
-        hgt = lambda i: h * (height[i] if height is not None else HEIGHT.get(g.stitches[i].kind, 1.0))
+    if ks > 0 and diag:
+        d, of = np.array(diag), np.array([ri for ri, _ in diag_at])
+        springs(d[:, 0], d[:, 1], np.hypot(np.array(widths)[of], [b for _, b in diag_at]), ks, SHEAR, of)
+    E = np.vstack(edges)
+    m = len(E)
+    rows = [np.arange(m), np.arange(m)]
+    cols = [E[:, 0], E[:, 1]]
+    vals = [np.ones(m), -np.ones(m)]
+    if kb > 0:
+        # around: the stitch before, this one, the one after; made to turn 2 pi / n at each stitch
         for ri, row in enumerate(rounds):
-            m = len(row)
-            ws = w * (round_scale[ri] if round_scale is not None else 1.0)
-            for k in range(m):
-                s_, t_ = g.stitches[row[k]], g.stitches[row[(k + 1) % m]]
-                if ks > 0 and ri > 0 and s_.base[-1] != t_.base[0]:
-                    spring(s_.id, t_.base[0], float(np.hypot(ws, hgt(t_.id))), ks, kd=3)
-                    spring(t_.id, s_.base[-1], float(np.hypot(ws, hgt(s_.id))), ks, kd=3)
-                if kb > 0 and m >= 6:
-                    spring(row[k], row[(k + 2) % m], 2 * ws, kb, kd=4)
-                if kb > 0 and ri > 1:
-                    b1 = g.stitches[s_.base[0]]
-                    spring(s_.id, b1.base[0], hgt(s_.id) + hgt(b1.id), kb, kd=4)
-    meta = dict(kind=np.array(kind), owner=np.array(owner))
-    return g, rounds, bottom, top, np.array(edges), np.array(rest), np.array(stiff), np.array(tris), meta
+            n_r = len(row)
+            if n_r < 5:
+                continue
+            at = m + np.arange(n_r)
+            rows += [at, at, at]
+            cols += [np.roll(row, 1), np.asarray(row), np.roll(row, -1)]
+            vals += [np.ones(n_r), np.full(n_r, -2.0), np.ones(n_r)]
+            rest.append(np.full(n_r, 2 * widths[ri] * np.sin(np.pi / n_r)))
+            stiff.append(np.full(n_r, kb))
+            kind.append(np.full(n_r, BEND))
+            owner.append(np.full(n_r, ri))
+            m += n_r
+        # up the piece: the stitches worked into this one, this one, those it is worked into; made
+        # straight. Steps of different heights count by their slope
+        kids: list[list[int]] = [[] for _ in range(n)]
+        for st in g.stitches:
+            for b in st.base:
+                kids[b].append(st.id)
+        if closed:
+            for i in last:
+                kids[i] = [top]
+        step = np.r_[hgt, 0.0, 0.5 * h]  # from each point down to what it is worked into
+        r_, c_, v_, n_up = [], [], [], 0
+        for st in g.stitches:
+            above = kids[st.id]
+            if not above:
+                continue
+            below = st.base or (bottom,)
+            h1, h0 = float(np.mean(step[above])), float(step[st.id])
+            mean = 0.5 * (h0 + h1)
+            a, b = mean / h1, mean / h0
+            for i in above:
+                r_.append(m + n_up), c_.append(i), v_.append(a / len(above))
+            for i in below:
+                r_.append(m + n_up), c_.append(i), v_.append(b / len(below))
+            r_.append(m + n_up), c_.append(st.id), v_.append(-a - b)
+            n_up += 1
+        rows.append(np.array(r_, dtype=np.int64)), cols.append(np.array(c_, dtype=np.int64)), vals.append(np.array(v_))
+        rest.append(np.zeros(n_up))
+        stiff.append(np.full(n_up, kb))
+        kind.append(np.full(n_up, BEND))
+        owner.append(np.full(n_up, -1))
+        m += n_up
+    G = sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(m, n + 2))
+    kind, owner, rest = np.concatenate(kind), np.concatenate(owner), np.concatenate(rest)
+    # how every rest length grows with the log of its round's stitch width, and with that of all heights
+    of_round = (owner >= 0) & (kind != STEM)
+    w2 = np.where(of_round, np.array(widths)[np.where(of_round, owner, 0)], 0.0) ** 2
+    with_width = np.where(kind == SHEAR, w2 / np.maximum(rest, 1e-12), np.where(of_round, rest, 0.0))
+    with_height = np.where(kind == SHEAR, rest - with_width, np.where(kind == STEM, rest, 0.0))
+    meta = dict(kind=kind, owner=owner, with_width=with_width, with_height=with_height)
+    return g, rounds, bottom, top, G, rest, np.concatenate(stiff), np.array(tris), meta
 
 
 def _initial(g, rounds, bottom, top, gauge):
@@ -184,33 +256,80 @@ def _cross(a, b):
                             a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]])
 
 
-def _scatter(n, idx, vals):
-    """Sum (m, 3) ``vals`` into n rows by ``idx`` (np.add.at, but much faster)."""
-    return np.column_stack([np.bincount(idx, vals[:, k], minlength=n) for k in range(3)])
+class _Balance:
+    """The energy of one piece, its gradient, and a solver for where the forces balance."""
 
+    def __init__(self, G, rest, stiff, kind, tris, n, compression):
+        self.G, self.GT = G, G.T.tocsr()
+        self.rest, self.stiff = rest, stiff
+        # fabric bunches up more easily than it stretches; bending is the same both ways
+        self.squash = np.where(kind == BEND, stiff, stiff * compression)
+        self.tris, self.n = tris, n
+        m = len(tris)
+        self.corner = sp.csr_matrix((np.ones(3 * m), (tris.T.ravel(), np.tile(np.arange(m), 3))), shape=(n, m))
+        L = (self.GT @ sp.diags(stiff) @ G).tocsc()
+        L = L + sp.identity(n, format="csc") * (1e-4 * float(L.diagonal().mean()))
+        self.lu = splu(L, permc_spec="MMD_AT_PLUS_A", options=dict(SymmetricMode=True), diag_pivot_thresh=0.0)
 
-def _energy(xf, edges, rest, stiff, tris, p, compression=1.0):
-    x = xf.reshape(-1, 3)
-    n = len(x)
-    d = x[edges[:, 0]] - x[edges[:, 1]]
-    L = np.linalg.norm(d, axis=1)
-    L = np.maximum(L, 1e-12)
-    ext = L - rest
-    k = np.where(ext < 0, stiff * compression, stiff)  # fabric bunches up more easily than it stretches
-    e_spring = 0.5 * (k * ext ** 2).sum()
-    f = (k * ext / L)[:, None] * d
-    grad = _scatter(n, edges[:, 0], f) - _scatter(n, edges[:, 1], f)
-    a, b, c = x[tris[:, 0]], x[tris[:, 1]], x[tris[:, 2]]
-    bc = _cross(b, c)
-    vol = np.einsum("ij,ij->", a, bc) / 6.0
-    gv = (_scatter(n, tris[:, 0], bc) + _scatter(n, tris[:, 1], _cross(c, a))
-          + _scatter(n, tris[:, 2], _cross(a, b))) / 6.0
-    return e_spring - p * vol, (grad - p * gv).ravel(), vol
+    def volume(self, x):
+        a, b, c = (x[self.tris[:, k]] for k in range(3))
+        return float(np.einsum("ij,ij->", a, _cross(b - a, c - a))) / 6.0
+
+    def energy(self, x, p):
+        d = self.G @ x
+        L = np.sqrt(np.einsum("ij,ij->i", d, d))
+        ext = L - self.rest
+        k = np.where(ext < 0, self.squash, self.stiff)
+        f = k * ext
+        grad = self.GT @ ((f / np.maximum(L, 1e-12))[:, None] * d)
+        a = x[self.tris[:, 0]]
+        N = _cross(x[self.tris[:, 1]] - a, x[self.tris[:, 2]] - a)
+        vol = float(np.einsum("ij,ij->", a, N)) / 6.0
+        grad -= (p / 6.0) * (self.corner @ N)  # the surface is closed, so the volume's gradient is this simple
+        return 0.5 * float(f @ ext) - p * vol, grad
+
+    def solve(self, x, p, tol, max_iter=2000, memory=8):
+        """L-BFGS from ``x``, with the inverse of the fabric's stiffness matrix as the first guess of
+        the inverse Hessian. Stops when no point has more than ``tol`` of force left."""
+        E, g = self.energy(x, p)
+        hist: list = []
+        for it in range(max_iter):
+            if np.abs(g).max() < tol:
+                return x, it, True
+            q = g.copy()
+            al = []
+            for s, y, rho in reversed(hist):
+                a = rho * float(np.vdot(s, q))
+                al.append(a)
+                q -= a * y
+            z = self.lu.solve(q)
+            for (s, y, rho), a in zip(hist, reversed(al)):
+                z += (a - rho * float(np.vdot(y, z))) * s
+            slope = -float(np.vdot(g, z))
+            if slope >= 0:  # should not happen; start the memory again
+                hist, z = [], self.lu.solve(g)
+                slope = -float(np.vdot(g, z))
+            t = 1.0
+            while True:
+                xn = x - t * z
+                En, gn = self.energy(xn, p)
+                if En <= E + 1e-4 * t * slope:
+                    break
+                t *= 0.5
+                if t < 1e-8:  # the energy cannot be lowered any more at this precision
+                    return x, it, bool(np.abs(g).max() < 100 * tol)
+            s, y = xn - x, gn - g
+            sy = float(np.vdot(s, y))
+            if sy > 1e-10 * np.sqrt(float(np.vdot(s, s)) * float(np.vdot(y, y))):
+                hist.append((s, y, 1.0 / sy))
+                del hist[:-memory]
+            x, E, g = xn, En, gn
+        return x, max_iter, False
 
 
 def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_strain: float = 0.05,
-             compression: float = 0.5, max_iter: int = 20000, init=None, round_scale=None, height=None,
-             pressure: float | None = None, x0=None) -> SimResult:
+             compression: float = 0.5, max_iter: int = 2000, init=None, round_scale=None, height=None,
+             pressure: float | None = None, x0=None, tol: float = TOLERANCE, rim=None) -> SimResult:
     """``init``: optional starting positions as (points per round, bottom point, top point),
     e.g. the stitches laid out on the 3D model; the default stacks circles. ``x0``: a full
     position array to start from (e.g. the previous solution, for a small change).
@@ -218,50 +337,59 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
     ``target_strain``: average stretch from stuffing (0.05 = 5%). ``compression``: how much
     easier the fabric squashes than stretches (1 = same). Both are calibration settings to be
     set from measured test pieces. ``pressure``: fixed stuffing pressure instead (no tuning).
-    ``round_scale`` / ``height``: see ``_structure``."""
-    g, rounds, bottom, top, edges, rest, stiff, tris, meta = _structure(pattern, gauge, closed, round_scale, height)
+    ``round_scale`` / ``height`` / ``rim``: see ``_structure``. ``tol``: see ``TOLERANCE``."""
+    g, rounds, bottom, top, G, rest, stiff, tris, meta = _structure(pattern, gauge, closed, round_scale, height, rim)
+    n_st = len(g.stitches)
     if x0 is not None:
-        x0 = np.asarray(x0, float).copy()
+        x = np.asarray(x0, float).copy()
     elif init is None:
-        x0 = _initial(g, rounds, bottom, top, gauge)
+        x = _initial(g, rounds, bottom, top, gauge)
     else:
         pts, b, t = init
-        x0 = np.zeros((len(g.stitches) + 2, 3))
-        for row, p in zip(rounds, pts):
-            x0[row] = p
-        x0[bottom], x0[top] = b, t
-    _, _, v0 = _energy(x0.ravel(), edges, rest, stiff, tris, 0.0)
-    if v0 < 0:
+        x = np.zeros((n_st + 2, 3))
+        for row, q in zip(rounds, pts):
+            x[row] = q
+        x[bottom], x[top] = b, t
+    kind = meta["kind"]
+    sys_ = _Balance(G, rest, stiff, kind, tris, n_st + 2, compression)
+    if sys_.volume(x) < 0:
         tris = tris[:, ::-1].copy()
+        sys_.tris = tris
+    main = np.nonzero(kind <= STEM)[0]
+    main = main[(G[main][:, [bottom, top]].getnnz(axis=1) == 0)]  # stitch springs, not those to the two ends
+    Gm, rm = G[main], rest[main]
+
+    def stretch(x):
+        return np.linalg.norm(Gm @ x, axis=1) / rm - 1
+
+    force = tol * gauge.stitch_w_cm
     r_eff = max(len(r) for r in rounds) * gauge.stitch_w_cm / (2 * np.pi)
-    p = pressure if pressure is not None else 2.0 * target_strain / max(r_eff, 1e-6)
-    x = x0.ravel()
-    res = None
-    iters = 0
-    n_st = len(g.stitches)
-    main = (edges < n_st).all(axis=1) & (meta["kind"] <= 1)  # stitch springs, not helpers or stiffness
-    for _ in range(1 if pressure is not None else 4):  # solve, then rescale pressure to hit the target strain
-        res = minimize(lambda v: _energy(v, edges, rest, stiff, tris, p, compression)[:2], x, jac=True, method="L-BFGS-B",
-                       options={"maxiter": max_iter, "maxcor": 30, "ftol": 1e-13, "gtol": 1e-9})
-        x = res.x
-        iters += res.nit
-        if pressure is not None:
-            break
-        xx = x.reshape(-1, 3)
-        L = np.linalg.norm(xx[edges[:, 0]] - xx[edges[:, 1]], axis=1)
-        strain = (L - rest)[main] / rest[main]
-        mean = float(np.mean(np.maximum(strain, 0)))
-        if mean <= 0 or abs(mean - target_strain) < 0.15 * target_strain:
-            break
-        p *= target_strain / mean
-    xx = x.reshape(-1, 3)
-    L = np.linalg.norm(xx[edges[:, 0]] - xx[edges[:, 1]], axis=1)
-    strain = (L - rest)[main] / rest[main]
+    iters, ok = 0, False
+    if pressure is not None:
+        p = pressure
+        x, iters, ok = sys_.solve(x, p, force, max_iter)
+    else:
+        # find the pressure that gives the wanted stretch: roughly solved shapes first (each starts
+        # from the last, so they are cheap), stretch growing about as pressure^slope
+        p = 2.0 * target_strain / max(r_eff, 1e-6)
+        last, slope = None, 1.0
+        for _ in range(8):
+            x, it, _ = sys_.solve(x, p, 10 * force, max_iter)
+            iters += it
+            mean = float(np.mean(np.maximum(stretch(x), 0)))
+            if mean <= 0 or abs(mean / target_strain - 1) < 0.02:
+                break
+            if last is not None and abs(np.log(p / last[0])) > 1e-3:
+                slope = float(np.clip(np.log(mean / last[1]) / np.log(p / last[0]), 0.4, 1.5))
+            last = (p, mean)
+            p *= float(np.clip((target_strain / mean) ** (1 / slope), 0.3, 3.0))
+        x, it, ok = sys_.solve(x, p, force, max_iter)
+        iters += it
+    strain = np.abs(stretch(x))
     shown = tris if closed else tris[(tris != top).all(axis=1)]  # open: drop the helper cap
-    aux = dict(edges=edges, rest=rest, stiff=stiff, tris=tris, p=p, compression=compression, **meta)
-    return SimResult(xx, shown, rounds, bottom, top if closed else None,
-                     float(np.mean(np.abs(strain))), float(np.max(np.abs(strain))),
-                     bool(res.success), iters, aux)
+    aux = dict(G=G, rest=rest, stiff=stiff, squash=sys_.squash, tris=tris, p=p, **meta)
+    return SimResult(x, shown, rounds, bottom, top if closed else None,
+                     float(strain.mean()), float(strain.max()), ok, iters, aux, g)
 
 
 # ------------------------------------------------------------------ gradients (adjoint method)
@@ -275,19 +403,23 @@ def _skew(v: np.ndarray) -> np.ndarray:
 
 
 def hessian(sim: SimResult):
-    """Sparse Hessian of the energy (springs - pressure x volume) at the solution."""
-    import scipy.sparse as sp
-
+    """Sparse Hessian of the energy (fabric - pressure x volume) at the solution."""
     a = sim.aux
     x = sim.positions
-    E, rest, stiff, tris, p = a["edges"], a["rest"], a["stiff"], a["tris"], a["p"]
+    G, rest, tris, p = a["G"], a["rest"], a["tris"], a["p"]
     n = len(x)
-    d = x[E[:, 0]] - x[E[:, 1]]
+    d = G @ x
     L = np.maximum(np.linalg.norm(d, axis=1), 1e-12)
     u = d / L[:, None]
-    k = np.where(L - rest < 0, stiff * a["compression"], stiff)
+    k = np.where(L < rest, a["squash"], a["stiff"])
     uu = u[:, :, None] * u[:, None, :]
     K = k[:, None, None] * (uu + (1 - rest / L)[:, None, None] * (np.eye(3) - uu))
+    m = len(rest)
+    i3 = np.arange(3 * m).reshape(m, 3)
+    blocks = sp.csr_matrix((K.ravel(), (np.repeat(i3, 3, axis=1).ravel(), np.tile(i3, (1, 3)).ravel())),
+                           shape=(3 * m, 3 * m))
+    G3 = sp.kron(G, sp.identity(3), format="csr")
+    H = (G3.T @ blocks @ G3).tocsc()
     rows, cols, vals = [], [], []
 
     def block(i, j, B):
@@ -297,10 +429,6 @@ def hessian(sim: SimResult):
         cols.append(np.broadcast_to(c, B.shape).ravel())
         vals.append(B.ravel())
 
-    block(E[:, 0], E[:, 0], K)
-    block(E[:, 1], E[:, 1], K)
-    block(E[:, 0], E[:, 1], -K)
-    block(E[:, 1], E[:, 0], -K)
     A, B, C = x[tris[:, 0]], x[tris[:, 1]], x[tris[:, 2]]
     i, j, l = tris[:, 0], tris[:, 1], tris[:, 2]
     f = -p / 6.0
@@ -310,16 +438,13 @@ def hessian(sim: SimResult):
     block(j, l, f * -_skew(A))
     block(l, i, f * -_skew(B))
     block(l, j, f * _skew(A))
-    H = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(3 * n, 3 * n))
-    return H.tocsc()
+    V = sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(3 * n, 3 * n))
+    return (H + V).tocsc()
 
 
 def rest_gradient(sim: SimResult, dJdx: np.ndarray) -> np.ndarray:
     """dJ/d(rest length) of every spring, for a function J of the solved positions whose
     gradient is ``dJdx`` (n, 3). One sparse solve (the adjoint method)."""
-    import scipy.sparse as sp
-    from scipy.sparse.linalg import spsolve
-
     x = sim.positions
     n = len(x)
     g = np.asarray(dJdx, float).copy()
@@ -338,13 +463,11 @@ def rest_gradient(sim: SimResult, dJdx: np.ndarray) -> np.ndarray:
     gv = gv - Q @ (Q.T @ gv)
     H = hessian(sim)
     eps = 1e-6 * float(np.abs(H.diagonal()).mean())
-    lam = spsolve((H + eps * sp.identity(3 * n, format="csc")).tocsc(), gv)
+    lam = splu((H + eps * sp.identity(3 * n, format="csc")).tocsc(), permc_spec="MMD_AT_PLUS_A").solve(gv)
     lam = lam - Q @ (Q.T @ lam)
     lam = lam.reshape(n, 3)
     a = sim.aux
-    E, rest, stiff = a["edges"], a["rest"], a["stiff"]
-    d = x[E[:, 0]] - x[E[:, 1]]
+    d = a["G"] @ x
     L = np.maximum(np.linalg.norm(d, axis=1), 1e-12)
-    k = np.where(L - rest < 0, stiff * a["compression"], stiff)
-    u = d / L[:, None]
-    return k * np.einsum("ij,ij->i", u, lam[E[:, 0]] - lam[E[:, 1]])
+    k = np.where(L < a["rest"], a["squash"], a["stiff"])
+    return k * np.einsum("ij,ij->i", d / L[:, None], a["G"] @ lam)

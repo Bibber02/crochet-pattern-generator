@@ -23,10 +23,10 @@ from scipy.spatial import cKDTree
 from .amigurumi import Fit, _feasible, _with_notes
 from .chart2d import Gauge
 from .checker import check, errors
+from .compare3d import surface_fit
 from .compress import compress
-from .graph import build_graph
 from . import live
-from .mesh3d import Surface, loop_length, project_on_loop, resample_loop, surface_distance
+from .mesh3d import Surface, loop_length, project_on_loop, resample_loop
 from .pattern import Op, Pattern, Row, RowKind
 from .rounds import GOLDEN, plan_round
 from .simulate import SimResult, simulate
@@ -45,7 +45,8 @@ class GeoTarget:
         self.surf, self.seed, self.gauge, self.hand = surf, int(seed), gauge, hand
         self.phi = surf.geodesic(self.seed)
         self.top = int(np.argmax(self.phi))
-        self.D = float(self.phi[self.top])
+        self.open = surf.opening is not None  # left open at the end, to be sewn on
+        self.D = float(self.phi[self.top]) if not self.open else min(float(surf.opening), 0.98 * float(self.phi[self.top]))
         h = gauge.stitch_h_cm
         k = max(80, int(np.ceil(self.D / (h / 4))))
         self.fine = np.linspace(0, self.D, k + 1)[1:-1]
@@ -67,6 +68,13 @@ class GeoTarget:
             main = max(loops, key=loop_length) if loops else None
             self.lengths[i] = loop_length(main) if main is not None else 0.0
             self._pts.append(resample_loop(main, 48) if main is not None else surf.V[[self.top]])
+        # where the rounds end: the far point, or the edge that is sewn on
+        self.end_pts = resample_loop(self.loop(self.D), 48) if self.open else surf.V[[self.top]]
+        self.end_length = loop_length(self.end_pts) if self.open else 0.0
+
+    @property
+    def end(self) -> np.ndarray:
+        return self.end_pts.mean(axis=0)
 
     @property
     def branches(self) -> bool:
@@ -80,20 +88,29 @@ class GeoTarget:
         return [p[::-1].copy() for p in loops] if self.hand == "left" else loops
 
     def loop(self, level: float) -> np.ndarray:
-        loops = self._loops(level)
-        if not loops:
-            raise ValueError(f"no surface at distance {level:.2f} cm from the start")
-        return max(loops, key=loop_length)
+        """The distance line at ``level`` (the longest, if there are more). A search asks for
+        almost the same lines again and again, so they are kept, to within 1% of a stitch."""
+        grain = 0.01 * self.gauge.stitch_h_cm
+        key = int(round(level / grain))
+        cache = self.__dict__.setdefault("_loop_cache", {})
+        if key not in cache:
+            loops = self._loops(max(key * grain, 1e-6) if self.open else
+                                min(max(key * grain, 1e-6), self.D * (1 - 1e-9)))
+            if not loops:
+                raise ValueError(f"no surface at distance {level:.2f} cm from the start")
+            cache[key] = max(loops, key=loop_length)
+        return cache[key]
 
     def length_at(self, level) -> np.ndarray:
-        return np.interp(level, np.r_[0.0, self.fine, self.D], np.r_[0.0, self.lengths, 0.0])
+        return np.interp(level, np.r_[0.0, self.fine, self.D], np.r_[0.0, self.lengths, self.end_length])
 
     def _chord(self, a_pts: np.ndarray, k: int) -> float:
         """Mean straight distance from the fine distance line ``k`` to the points ``a_pts``."""
         return float(cKDTree(a_pts).query(self._pts[k])[0].mean())
 
     def levels(self, step_cm: float, spacing: str) -> np.ndarray:
-        """Distances (from the start) of the rounds, with the last round one step from the far end."""
+        """Distances (from the start) of the rounds. The last is one step from the far end, or on the
+        edge itself for a piece that is left open."""
         key = (round(step_cm, 9), spacing)
         cache = self.__dict__.setdefault("_levels", {})
         if key not in cache:
@@ -102,10 +119,10 @@ class GeoTarget:
 
     def _levels_uncached(self, step_cm: float, spacing: str) -> np.ndarray:
         if spacing == "uniform":
-            n = max(2, int(round(self.D / step_cm)) - 1)
-            return self.D / (n + 1) * np.arange(1, n + 1)
+            n = max(3, int(round(self.D / step_cm)))
+            return self.D / n * np.arange(1, n + 1 if self.open else n)
         # "curvature": walk from the start; each round is one straight stitch-height from the last.
-        fine_pts = [self.surf.V[[self.seed]]] + self._pts + [self.surf.V[[self.top]]]
+        fine_pts = [self.surf.V[[self.seed]]] + self._pts + [self.end_pts]
         grid = np.r_[0.0, self.fine, self.D]
 
         trees: dict[int, cKDTree] = self.__dict__.setdefault("_trees", {})
@@ -153,7 +170,7 @@ class GeoTarget:
                 hi = mid
         lv, _ = walk(0.5 * (lo + hi))
         lv = [x for x in lv if x < self.D][: gaps - 1]
-        return np.array(lv)
+        return np.array(lv + [self.D] if self.open else lv)
 
 
 # ------------------------------------------------------------------ one pattern from one set of settings
@@ -234,7 +251,7 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
         raise ValueError("counts do not match the number of rounds")
     else:
         counts = list(counts)
-    counts = plausible(counts, base, step)
+    counts = plausible(counts, base, step, closed=not target.open)
     # where the seam (first stitch of each round) runs: start on the side of the second axis
     _, axes = target.surf.principal_axes()
     ref = target.surf.V[target.seed] + 1e3 * axes[1]
@@ -250,8 +267,7 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
         phase = ((i * GOLDEN) % 1.0) - 0.5
         keys.append(place_stitches(counts[i - 1], counts[i], x, phase))
         points.append(pts)
-    seed_p, top_p = target.surf.V[target.seed], target.surf.V[target.top]
-    chain = [seed_p[None]] + points + [top_p[None]]
+    chain = [target.surf.V[[target.seed]]] + points + ([] if target.open else [target.end[None]])
     path = sum(float(cKDTree(a).query(b)[0].mean()) for a, b in zip(chain, chain[1:]))
     return GeoPlan(counts, levels, points, keys, path, row_scale)
 
@@ -263,9 +279,10 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
 COUNT_BAND = (0.7, 1.25)
 
 
-def plausible(counts: list[int], circumference: np.ndarray, step: int = 1) -> list[int]:
+def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, closed: bool = False) -> list[int]:
     """Clamp counts to ``COUNT_BAND`` times the circumference (the first rounds may always
-    make 6 and 12), keeping multiples of ``step`` and at most doubling or halving per round."""
+    make 6 and 12), keeping multiples of ``step`` and at most doubling or halving per round.
+    ``closed``: the last rounds are pulled shut, where fabric to spare shows as a star of folds."""
     lo_f, hi_f = COUNT_BAND
     n = list(counts)
     q = max(step, 1)
@@ -275,6 +292,8 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1) -> li
         if q == 1:
             lo = max(3, int(np.floor(lo_f * c)))
             hi = max(int(np.ceil(hi_f * c)), 12 if i == 1 else 0, lo)
+            if closed and i >= len(n) - 2:
+                hi = max(6 if i == len(n) - 1 else 12, int(round(c)), lo)
         else:  # multiples of q: those within 20% of the circumference, else the nearest one
             lo, hi = int(np.ceil(0.8 * c / q)) * q, int(np.floor(1.2 * c / q)) * q
             if lo > hi:
@@ -298,78 +317,14 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1) -> li
     return n
 
 
-def to_pattern(p: GeoPlan, name: str, terms: Terms) -> Pattern:
+def to_pattern(p: GeoPlan, name: str, terms: Terms, tidy: bool = True) -> Pattern:
+    """``tidy``: with the repeats found, as it is written down. A search does not need that for the
+    patterns it only simulates."""
     rows = [Row(RowKind.MAGIC_RING, (Op("sc", p.counts[0]),), p.counts[0])]
     for keys, n in zip(p.keys, p.counts[1:]):
-        rows.append(Row(RowKind.ROUND, compress([(k, None) for k in keys]), n))
+        rows.append(Row(RowKind.ROUND, compress([(k, None) for k in keys]) if tidy
+                        else tuple(Op(k, 1) for k in keys), n))
     return Pattern(rows, name=name, terms=terms)
-
-
-# ------------------------------------------------------------------ comparing in 3D
-
-def _kabsch(P: np.ndarray, Q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Rotation R and shift t with R p + t closest to q."""
-    cp, cq = P.mean(axis=0), Q.mean(axis=0)
-    U, _, Vt = np.linalg.svd((P - cp).T @ (Q - cq))
-    d = np.sign(np.linalg.det(Vt.T @ U.T))
-    R = Vt.T @ np.diag([1, 1, d]) @ U.T
-    return R, cq - R @ cp
-
-
-def surface_fit(target: Surface, sim: SimResult, guide: np.ndarray | None = None,
-                n: int = 12000) -> tuple[Fit, np.ndarray, np.ndarray]:
-    """Fit of the simulated surface to the model: align it (rigidly, no scaling), then measure
-    distances both ways. Returns the fit, the aligned simulated positions, and the distance
-    from each simulated vertex to the model."""
-    X0 = sim.positions.copy()
-    key = ("fit_samples", n)
-    if key not in target._cache:  # the model's samples and their search tree, made once
-        T = target.sample(n, seed=1)
-        target._cache[key] = (T, cKDTree(T))
-    T, tree_t = target._cache[key]
-    size0 = float(np.ptp(T, axis=0).max())
-    starts = []
-    if guide is not None:  # the stitches' planned positions on the model
-        R, t = _kabsch(X0[: len(guide)], guide)
-        starts.append(X0 @ R.T + t)
-    else:  # line up the principal axes, trying each way round
-        ct, at = target.principal_axes()
-        cs, as_ = Surface(X0, sim.triangles).principal_axes()
-        for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
-            B = np.array([sx * as_[0], sy * as_[1], np.cross(sx * as_[0], sy * as_[1])])
-            A = np.array([at[0], at[1], np.cross(at[0], at[1])])
-            R = A.T @ B
-            starts.append((X0 - cs) @ R.T + ct)
-    best = None
-    for X in starts:
-        S = Surface(X, sim.triangles).sample(n // 6, seed=2)
-        last = np.inf
-        for _ in range(30):  # ICP
-            dist, j = tree_t.query(S)
-            err = dist.mean()
-            if last - err < 1e-6 * size0:  # settled
-                break
-            last = err
-            R, t = _kabsch(S, T[j])
-            S = S @ R.T + t
-            X = X @ R.T + t
-        err = tree_t.query(S)[0].mean()
-        if best is None or err < best[0]:
-            best = (err, X)
-    X = best[1]
-    simsurf = Surface(X, sim.triangles)
-    S = simsurf.sample(n, seed=3)
-    d1 = surface_distance(S, target)
-    d2 = surface_distance(T, simsurf)
-    _, axes = target.principal_axes()
-    e_t = target.extents(axes)
-    e_s = simsurf.extents(axes)
-    size = float(e_t[0])
-    fit = Fit(height_err=float(e_s[0] / e_t[0] - 1), width_err=float(e_s[1] / e_t[1] - 1),
-              shape_err_mean=float(0.5 * (d1.mean() + d2.mean()) / size),
-              shape_err_max=float(max(np.percentile(d1, 99), np.percentile(d2, 99)) / size))
-    vdist = surface_distance(X, target)
-    return fit, X, vdist
 
 
 # ------------------------------------------------------------------ search and refine
@@ -394,31 +349,35 @@ class GeoResult:
     plan: GeoPlan | None = None
     sims_total: int = 0  # simulations run in the whole search
     state: tuple | None = None  # (corr_u, corr_v, row_scale) that produced it
+    compression: float = 0.5  # the fabric setting it was simulated with
+    gauge: Gauge | None = None
 
 
-def _sim_path(pattern: Pattern, sim: SimResult) -> np.ndarray:
-    """Distance along the simulated surface from the start to each round, and to the end."""
-    g = build_graph(pattern)
+def _sim_path(sim: SimResult) -> np.ndarray:
+    """Distance along the simulated surface from the start to each round, and to the end (for an
+    open piece the last round is the end)."""
+    g = sim.graph
     x = sim.positions
     d = [float(np.linalg.norm(x[g.rows[0]] - x[sim.bottom], axis=1).mean())]
     for row in g.rows[1:]:
         steps = [np.linalg.norm(x[s] - x[g.stitches[s].base[0]]) for s in row]
         d.append(d[-1] + float(np.mean(steps)))
-    end = x[sim.top] if sim.top is not None else x[g.rows[-1]].mean(axis=0)
-    d.append(d[-1] + float(np.linalg.norm(x[g.rows[-1]] - end, axis=1).mean()))
+    if sim.top is not None:
+        d.append(d[-1] + float(np.linalg.norm(x[g.rows[-1]] - x[sim.top], axis=1).mean()))
     return np.array(d)
 
 
 def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing: str, step: int,
              target_strain: float, compression: float) -> GeoResult:
     """Simulate one plan and score it against the model."""
-    pattern = to_pattern(p, name, terms)
-    sim = simulate(pattern, target.gauge, closed=True, target_strain=target_strain, compression=compression,
-                   init=(p.points, target.surf.V[target.seed], target.surf.V[target.top]))
+    pattern = to_pattern(p, name, terms, tidy=False)
+    sim = simulate(pattern, target.gauge, closed=not target.open, target_strain=target_strain,
+                   compression=compression, init=(p.points, target.surf.V[target.seed], target.end),
+                   rim=p.points[-1] if target.open else None)
     fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
     live.simulated(fit.score, X, sim.triangles)
     return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
-                     p.levels, target.phi, plan=p)
+                     p.levels, target.phi, plan=p, compression=compression)
 
 
 def plan_key(p: GeoPlan) -> tuple:
@@ -463,13 +422,12 @@ def refine(target: GeoTarget, *, name: str, terms: Terms, step: int, spacing: st
         else:
             corr_v, row_scale = best_state[0].copy(), best_state[1]
             damp *= 0.5
-        p, pattern, sim = best.plan, best.pattern, best.sim
+        p, sim = best.plan, best.sim
         # --- corrections from the (best) simulation
-        g = build_graph(pattern)
         x = sim.positions
-        S = np.array([loop_length(x[row]) for row in g.rows])
-        path = _sim_path(pattern, sim)
-        u_sim = path[:-1] / path[-1]
+        S = np.array([loop_length(x[row]) for row in sim.rounds])
+        path = _sim_path(sim)
+        u_sim = path[: len(S)] / path[-1]
         T = target.length_at(u_sim * target.D)
         ratio = np.clip(np.where(S > 1e-6, T / np.maximum(S, 1e-6), 1.0), 0.7, 1.4) ** damp
         u_plan = p.levels / target.D
@@ -500,9 +458,9 @@ def seed_candidates(surf: Surface, min_gap: float) -> list[int]:
 # ones side by side (one per processor core) and keeping the best comes within 5% of the best
 # result any method found on every benchmark model.
 EFFORT = {
-    "quick": dict(seeds=0, top=1, methods=[], budget=0),
-    "normal": dict(seeds=16, top=2, methods=["portfolio", "rule+counts", "hybrid-sc"], budget=80),
-    "thorough": dict(seeds=32, top=3, methods=["portfolio", "rule+counts", "hybrid-sc"], budget=160),
+    "quick": dict(seeds=0, top=1, finals=1, methods=["hybrid-sc"], budget=40),
+    "normal": dict(seeds=16, top=3, finals=2, methods=["portfolio", "rule+counts", "hybrid-sc"], budget=80),
+    "thorough": dict(seeds=32, top=5, finals=3, methods=["portfolio", "rule+counts", "hybrid-sc", "relax+counts"], budget=240),
 }
 
 
@@ -513,12 +471,29 @@ def _use_fabric(fabric: dict) -> None:
     S.FABRIC.update(fabric)
 
 
+_targets: dict = {}  # this process's distance fields, by model, start point and gauge
+
+
+def _target(surf: Surface, seed: int, gauge: Gauge, hand: str) -> GeoTarget:
+    """The distance field for a job. Jobs for the same model come one after another, and each
+    brings its own copy of it: keep the first, with everything already worked out on it."""
+    key = (surf.token, int(seed), gauge, hand)
+    if key not in _targets:
+        same = next((t.surf for k, t in _targets.items() if k[0] == surf.token), None)
+        if same is None:
+            _targets.clear()  # another piece: forget the last one
+        elif len(_targets) >= 12:
+            _targets.pop(next(iter(_targets)))
+        _targets[key] = GeoTarget(same or surf, seed, gauge, hand)
+    return _targets[key]
+
+
 def _screen_job(args):
     """Worker: one start point, checked for branches and refined with the correction rule."""
     surf, seed, gauge, hand, kw, iterations, step, spacing, fabric = args
     _use_fabric(fabric)
     live._reset_worker()
-    t = GeoTarget(surf, seed, gauge, hand)
+    t = _target(surf, seed, gauge, hand)
     if t.branches:
         return seed, None, 0
     r = refine(t, step=step, spacing=spacing, iterations=iterations, **kw)
@@ -534,7 +509,7 @@ def _optimize_job(args):
     surf, seed, gauge, hand, kw, method, step, spacing, budget, fabric = args
     _use_fabric(fabric)
     live._reset_worker()
-    t = GeoTarget(surf, seed, gauge, hand)
+    t = _target(surf, seed, gauge, hand)
     obj = run_method(t, method, step=step, spacing=spacing, budget=budget, **kw)
     r = obj.best
     r.target = None
@@ -553,8 +528,8 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
 
     1. Start points: the ends of the model's axes plus points spread evenly over it (``effort``);
        each gets the correction rule, and the best few go on.
-    2. For each of those, both spacings and both count styles get the correction rule; the best
-       with multiples of 6 and the best with exact counts then get each of ``effort``'s optimizers
+    2. For each of those, both spacings and both count styles get the correction rule; the best few
+       with multiples of 6 and with exact counts then get each of ``effort``'s optimizers
        (``methods`` overrides which) with its budget, side by side.
        ``stitches="mixed"`` also lets the gradient search use taller stitches (hdc, dc) in places.
     3. Multiples of 6 are kept when they are nearly as close as exact counts.
@@ -588,7 +563,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     live.begin(model=(surf.V, surf.F), axes=view_axes, piece=name)
     n_spc = 2 if spacing == "auto" else 1
     n_stp = 2 if step == "auto" else 1
-    later = cfg["top"] * n_spc * n_stp * iterations + (n_stp * len(cfg["methods"]) * cfg["budget"])
+    later = cfg["top"] * n_spc * n_stp * iterations + (n_stp * cfg["finals"] * len(cfg["methods"]) * cfg["budget"])
     live.expect(len(seeds) * iterations + later)
     # 1. start points: the correction rule from each, keep the best few
     say(f"trying {len(seeds)} start point(s)")
@@ -619,12 +594,12 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     # 2. spacing and count style for each of those: the correction rule (cheap) ...
     spacings = ["uniform", "curvature"] if spacing == "auto" else [spacing]
     steps = [6, 1] if step == "auto" else [int(step)]
-    widest = max(GeoTarget(surf, s, gauge, hand).lengths.max() for s in top) / gauge.stitch_w_cm
-    if step == "auto" and widest < 18:
-        steps = [1]  # a small piece: multiples of 6 would jump between 6 and 12 stitches
+    widest = max(_target(surf, s, gauge, hand).lengths.max() for s in top) / gauge.stitch_w_cm
+    if step == "auto" and widest < 30:
+        steps = [1]  # a small piece: going from 18 to 24 stitches would make it a third wider
     combos = [(s, sp_, st) for s in top for sp_ in spacings for st in steps]
     say(f"trying {len(combos)} spacing / count combination(s)")
-    live.expect(len(combos) * iterations + n_stp * len(cfg["methods"]) * cfg["budget"])
+    live.expect(len(combos) * iterations + n_stp * cfg["finals"] * len(cfg["methods"]) * cfg["budget"])
     out = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, st, sp_, fabric) for s, sp_, st in combos], jobs)
     results = []
     for (s, sp_, st), (_, r, n) in zip(combos, out):
@@ -633,13 +608,16 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
                      f"score {r.fit.score:.3f}")
         results.append((r, n, s))
     # ... then the full optimizer on the most promising: the best with multiples of 6 and the best
-    # with exact counts, so the choice between them stays fair
+    # with exact counts, so the choice between them stays fair. Where the rule does best is not
+    # always where the optimizer does, so each gets a few (``finals``), from different start points
+    # where there are any
     if cfg["methods"] and not live.stopped():
         finals = []
         for st in steps:
-            cands = [z for z in results if z[0].step == st]
-            if cands:
-                finals.append(min(cands, key=lambda z: z[0].fit.score))
+            cands = sorted((z for z in results if z[0].step == st), key=lambda z: z[0].fit.score)
+            first = [z for i, z in enumerate(cands) if z[2] not in {y[2] for y in cands[:i]}]
+            rest = [z for z in cands if not any(z is y for y in first)]
+            finals += (first + rest)[: cfg["finals"]]
         work = [(r0, s, m) for r0, _, s in finals for m in cfg["methods"]]
         say(f"optimizing {len(finals)} candidate(s) with {len(cfg['methods'])} optimizer(s), "
             f"{cfg['budget']} simulations each")
@@ -668,14 +646,16 @@ def _finish(results, sims, tried, surf, gauge, hand, where, extra_cost) -> GeoRe
     best = best_exact
     if even:
         best_even = min(even, key=lambda r: cost[id(r)])
-        if cost[id(best_even)] <= max(1.3 * cost[id(best_exact)], cost[id(best_exact)] + 0.008):
+        if cost[id(best_even)] <= 1.03 * cost[id(best_exact)]:
             best = best_even
     best.tried = tried
     best.history = [(len(best.counts), best.fit)] if not best.history else best.history
     best.sims_total = total
-    best.pattern = _with_notes(best.pattern, best.counts, True)
+    best.gauge = gauge
+    best.pattern = _with_notes(to_pattern(best.plan, best.pattern.name, best.pattern.terms), best.counts,
+                                surf.opening is None, sewn=surf.opening is not None)
     best.warnings = list(surf.warnings) + dent_warnings(best) + shape_warnings(best) + _small_part_notes(
-        GeoTarget(surf, best.seed, gauge, hand), where)
+        _target(surf, best.seed, gauge, hand), where)
     problems = errors(check(best.pattern))
     if problems:
         raise AssertionError(f"generated pattern failed its own check: {problems}")
@@ -709,7 +689,12 @@ def dent_warnings(res: GeoResult, threshold: float = 0.03) -> list[str]:
     d, j = tree.query(surf.V)
     outward = np.einsum("ij,ij->i", S[j] - surf.V, n)
     size = float(surf.extents()[0])
-    bad = concave & (outward > threshold * size)
+    # less than about a stitch is nothing to worry about
+    bad = concave & (outward > max(threshold * size, 0.7 * res.gauge.stitch_w_cm))
+    if surf.hidden is not None:
+        seen = np.zeros(len(surf.V), dtype=bool)
+        seen[surf.shown] = True
+        bad &= seen
     if bad.sum() < 0.002 * len(surf.V):
         return []
     rounds = np.searchsorted(res.levels, res.phi[bad]) + 1
@@ -734,7 +719,8 @@ def shape_warnings(res: GeoResult) -> list[str]:
         out.append(f"the model is flatter one way ({et[1]:.1f} by {et[2]:.1f} cm across); a stuffed piece "
                    f"worked in rounds rounds out (about {es[1]:.1f} by {es[2]:.1f} cm in the simulation). "
                    "Stuff it lightly, or flatten it by sewing through.")
-    if f.shape_err_mean > 0.025 or f.shape_err_max > 0.08:
+    far = f.shape_err_mean * float(et[0])
+    if f.shape_err_mean > 0.025 and far > 0.35 * res.gauge.stitch_w_cm:  # closer than that is a stitch's own size
         rows = res.sim.rounds
         per = np.array([res.vdist[r].mean() for r in rows])
         worst = np.argsort(per)[::-1][:3] + 1
