@@ -235,7 +235,7 @@ class MainWindow(QMainWindow):
         f.addRow("Colours", self.colors2d)
         self.style2d = QComboBox()
         self.style2d.addItems(list(jobs.STYLES))
-        self.style2d.setToolTip("Drawing: every clearly different colour gets a yarn and outlines stay crisp.\n"
+        self.style2d.setToolTip("Drawing: every clearly different colour gets a yarn and stays inside the lines.\n"
                                 "Photo: colours follow the shading and edges stay soft.")
         f.addRow("Picture is a", self.style2d)
         self.smooth2d = QCheckBox("Smooth edges with taller and shorter stitches (graphgan)")

@@ -52,9 +52,12 @@ The window has five steps on the left.
 - **Colours**: the most yarn colours to use. For 3D models, *As in the model* uses
   the model's own colours if it has any.
 - **Picture is a** (pictures): *Drawing, cartoon or logo* gives every clearly
-  different colour its own yarn, even a small one like a red cape or an eye, and keeps
-  outlines crisp. *Photo or painting* spends the colours on shading instead and keeps
-  soft edges soft. If a colour you expected is missing, try one more colour.
+  different colour its own yarn, even a small one like a red cape or an eye, draws lines
+  evenly and keeps every colour inside its lines. The report tells how wide the lines are:
+  when they come out much thicker than in the picture, or are left out because the chart is
+  too small for them, a bigger piece or thinner yarn helps. *Photo or painting* spends the
+  colours on shading instead and keeps soft edges soft. If a colour you expected is missing,
+  try one more colour.
 - **Edges** (graphgan only): *Smooth edges with taller and shorter stitches* works the
   rows in half double crochet (hdc). Along outlines, some stitches become a double
   crochet (dc, taller, marked with a small up triangle on the chart) or a single crochet
