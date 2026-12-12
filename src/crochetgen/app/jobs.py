@@ -61,6 +61,14 @@ class Outcome:
     pdf: Path | None = None
     warnings: list[str] = field(default_factory=list)
 
+    @property
+    def alerts(self) -> list[str]:
+        """Warnings to show in a message, not only in the report: a large part of the
+        model was missing and had to be guessed."""
+        from ..repair3d import GUESS_ALERT
+
+        return [w for w in self.warnings if GUESS_ALERT in w]
+
 
 def _yarns(path: str | None):
     if not path:
@@ -110,7 +118,7 @@ def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None
 
     folder = Path(folder or tempfile.mkdtemp(prefix="crochet-"))
     say = log or (lambda *_: None)
-    say("Reading the model")
+    say("Reading the model and closing any holes in it" if s.model else "Reading the model")
     kw = dict(gauge=_gauge(s.gauge, DEFAULT_AMI_GAUGE), terms=Terms(s.terms), hand=s.hand, effort=s.effort,
               log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder)
     if s.model:

@@ -270,7 +270,8 @@ def project_on_loop(p: np.ndarray, x: np.ndarray) -> np.ndarray:
 def load_surface(path: str | Path, *, height_cm: float | None = None, width_cm: float | None = None,
                  detail_cm: float = 0.25) -> tuple[Surface, tuple[np.ndarray, float]]:
     """Load, clean and scale a mesh. Returns the surface (cm) and the (centre, scale) that
-    map the file's coordinates to it: ``(p - centre) * scale``. Refuses with a reason when the mesh cannot be made one closed surface.
+    map the file's coordinates to it: ``(p - centre) * scale``. An open or tangled mesh is
+    repaired (see ``repair3d``); refuses with a reason when it cannot be made one closed surface.
 
     ``height_cm`` is the model's longest dimension, ``width_cm`` the largest across it.
     ``detail_cm``: triangles are split until no edge is longer than this.
@@ -284,25 +285,8 @@ def load_surface(path: str | Path, *, height_cm: float | None = None, width_cm: 
     from .paint3d import read_paint
 
     paint = read_paint(mesh)
-    mesh.merge_vertices()
-    mesh.update_faces(mesh.nondegenerate_faces())
-    mesh.update_faces(mesh.unique_faces())
-    mesh.remove_unreferenced_vertices()
-    parts = mesh.split(only_watertight=False)
-    if len(parts) > 1:
-        areas = np.array([p.area for p in parts])
-        mesh = parts[int(np.argmax(areas))]
-        if np.sort(areas)[-2] > 0.02 * areas.max():
-            warnings.append(f"the file has {len(parts)} separate parts: only the largest was used")
-    if not mesh.is_watertight:
-        V0, F0, n_holes = close_holes(np.asarray(mesh.vertices, float), np.asarray(mesh.faces))
-        if n_holes:
-            mesh = trimesh.Trimesh(V0, F0, process=True)
-            if mesh.is_watertight:
-                warnings.append(f"{n_holes} hole(s) in the mesh were closed")
-    if not mesh.is_watertight:
-        raise ValueError("the mesh has holes that could not be closed: amigurumi needs one closed surface. "
-                         "Repair it in a 3D tool (for example with a 'make solid' or 'close holes' command).")
+    mesh, notes = closed_mesh(mesh)
+    warnings += notes
     trimesh.repair.fix_normals(mesh)
     if mesh.volume < 0:
         mesh.invert()
@@ -334,40 +318,58 @@ def load_surface(path: str | Path, *, height_cm: float | None = None, width_cm: 
     return Surface(V, F, warnings, paint=paint), (centre, scale)
 
 
-def close_holes(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
-    """Close each hole (a loop of edges used by only one triangle) with a fan of triangles
-    around a new vertex at the hole's centre, matching the surrounding orientation."""
-    from collections import Counter
+def closed_mesh(mesh):
+    """Clean a trimesh and make it one closed surface. Returns (mesh, warnings).
 
-    directed = [(int(a), int(b)) for f in F for a, b in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0]))]
-    count = Counter(tuple(sorted(e)) for e in directed)
-    # boundary edges, kept in the direction the adjacent triangle runs them
-    nxt: dict[int, int] = {}
-    for a, b in directed:
-        if count[tuple(sorted((a, b)))] == 1:
-            nxt[b] = a  # walk the hole the opposite way, so the new triangles face the same side
-    V = list(map(np.asarray, V))
-    F = [tuple(f) for f in F]
-    seen: set[int] = set()
-    holes = 0
-    for start in list(nxt):
-        if start in seen:
-            continue
-        loop = [start]
-        seen.add(start)
-        cur = nxt.get(start)
-        while cur is not None and cur != start and cur not in seen:
-            loop.append(cur)
-            seen.add(cur)
-            cur = nxt.get(cur)
-        if cur != start or len(loop) < 3:
-            continue
-        c = len(V)
-        V.append(np.mean([V[i] for i in loop], axis=0))
-        for i in range(len(loop)):
-            F.append((loop[i], loop[(i + 1) % len(loop)], c))
-        holes += 1
-    return np.array(V), np.array(F, dtype=np.int64), holes
+    Exact repeats, flat triangles and loose vertices are removed, cracks are welded, only
+    the largest part is kept, and holes or tangles are repaired (``repair3d``); raises
+    ValueError when no closed shape can be made."""
+    from .repair3d import make_closed, weld_cracks
+
+    warnings: list[str] = []
+    mesh.merge_vertices()
+    mesh.update_faces(mesh.nondegenerate_faces())
+    mesh.update_faces(mesh.unique_faces())
+    mesh.remove_unreferenced_vertices()
+    if not mesh.is_watertight:
+        mesh, _ = weld_cracks(mesh)
+    parts = mesh.split(only_watertight=False)
+    joined = 0
+    if len(parts) > 1:
+        areas = np.array([p.area for p in parts])
+        order = np.argsort(-areas)
+        main = parts[order[0]]
+        # parts that touch or push into the main one (a head on a body, an ear in a head)
+        # belong to the shape: they are joined into one surface. Small bits are ignored.
+        ref = Surface(np.asarray(main.vertices, float), np.asarray(main.faces))
+        gap = 0.01 * float(np.linalg.norm(main.extents))
+        touching = [parts[i] for i in order[1:] if areas[i] > 0.02 * areas.max()
+                    and closest_points(np.asarray(parts[i].vertices, float), ref, k=6)[0].min() < gap]
+        others = [i for i in order[1:] if areas[i] > 0.02 * areas.max()]
+        if touching:
+            import trimesh
+
+            mesh = trimesh.util.concatenate([main] + touching)
+            joined = len(touching)
+        else:
+            mesh = main
+        if len(others) > joined:
+            warnings.append(f"the file has {len(others) + 1 - joined} separate parts that do not touch: "
+                            "only the largest was used")
+    mesh, rep = make_closed(mesh, rebuild=joined > 0)
+    if joined:
+        warnings.append(f"{joined + 1} overlapping parts of the model were joined into one shape")
+    warnings += rep.messages()
+    return mesh, warnings
+
+
+def close_holes(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """Close each hole (a loop of edges used by only one triangle) with a smooth patch facing
+    the same way as the surface around it. Returns (V, F, holes closed)."""
+    from .repair3d import fill_holes
+
+    V2, F2, patches = fill_holes(np.asarray(V, float), np.asarray(F, np.int64))
+    return V2, F2, len(patches)
 
 
 def _point_triangle(p, a, b, c):

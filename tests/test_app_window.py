@@ -103,3 +103,22 @@ def test_settings_are_remembered(qapp, tmp_path):
     a._remember()
     b = MainWindow(store)
     assert b.terms.currentIndex() == 1 and b.width2d.value() == 80
+
+
+def test_large_repair_shows_a_message(win, qapp, monkeypatch, tmp_path):
+    from crochetgen.repair3d import GUESS_ALERT
+
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: shown.append(a[2]))
+    note = f"large parts of the model were missing and were guessed (about 30% of the surface), so {GUESS_ALERT}"
+
+    def fake(s, log=None):
+        return jobs.Outcome(tmp_path, "Rnd 1: 6 sc in a magic ring", "report", warnings=["a small note", note])
+
+    monkeypatch.setattr(jobs, "run_3d", fake)
+    win.kind_3d.setChecked(True)
+    win.src_shape.setChecked(True)
+    win.make()
+    _wait(qapp, lambda: win.make_btn.isEnabled(), 30)
+    assert len(shown) == 1 and shown[0].startswith("Large parts") and "small note" not in shown[0]
+    assert "guessed" in win.status.text()

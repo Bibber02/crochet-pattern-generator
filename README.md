@@ -106,7 +106,8 @@ settings are starting points to calibrate from measured test pieces.
 
 `--mesh` now takes any closed model, not only round ones (the AmiGo approach):
 
-- The model is cleaned (largest part kept, holes closed) and scaled: `--height-cm` is its
+- The model is cleaned (overlapping parts joined, holes closed: see "Open and broken
+  models" below) and scaled: `--height-cm` is its
   longest dimension
 - Rounds run along lines of equal distance over the surface from the start point (the
   magic ring), computed with the heat method
@@ -222,6 +223,23 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   and a **Mac .dmg** for Apple Silicon, and runs the bundled app's self-test
   (`--selftest FOLDER`) on each before uploading
 - Headless tests for the jobs and the window (`tests/test_app*.py`)
+
+## Open and broken models
+
+Many downloaded models are not one closed surface. `--mesh` and the app repair them on
+load, so no 3D program is needed first (`crochetgen/repair3d.py`):
+
+- Cracks (vertices that should be one) are welded, and faces are turned to agree
+- Holes are filled with a patch that continues the surrounding surface smoothly (it
+  bends as little as possible); the rest of the model is untouched
+- When that is not enough (edges shared by three or more faces, overlapping parts such as
+  a head pushed into a body), the model is rebuilt: it is turned into small cubes, gaps
+  up to about a tenth of its size are bridged, the inside is filled, and a new surface is
+  wrapped around it and pulled back onto the model's own surface wherever that is near.
+  Separate parts that do not touch are still left out, with a note
+- The report says how much of the surface was filled in. Above 5% (or 4% in one place)
+  the shape there is a guess: the report and the app warn that the pattern may not match
+  the model there. A model that encloses no space at all (a flat sheet) is refused
 
 ## Getting the app
 
