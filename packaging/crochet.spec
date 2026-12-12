@@ -7,7 +7,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 HERE = Path(SPECPATH)
 NAME = "Crochet Pattern Maker"
-VERSION = "0.9.3"
+VERSION = "0.10.0"
 
 # Qt parts the app never uses: leaving them out makes the download much smaller
 UNUSED = ["tkinter", "matplotlib", "skimage", "IPython", "pytest", "hypothesis",
