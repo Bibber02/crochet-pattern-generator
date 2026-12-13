@@ -249,3 +249,140 @@ def finished_image(finished, *, width: int = 1260, title: str = "", by_piece: bo
     d.line([(k * (width - 30 - s), y), (k * (width - 30), y)], fill=INK, width=3 * k)
     d.text((k * (width - 38 - s), y), "1 cm", fill=INK, font=f, anchor="rm")
     return im.resize((im.width // k, im.height // k), Image.LANCZOS)
+
+
+# ------------------------------------------------------------------ pictures for a design session
+
+VIEWS = (("front", 20.0), ("right", 110.0), ("back", 200.0), ("left", 290.0))
+STRAIGHT = (("front", 0.0), ("right", 90.0), ("back", 180.0), ("left", 270.0))
+MODEL_GREY = (180.0, 180.0, 185.0)
+AXIS_COLORS = {"x": (200, 60, 50), "y": (40, 150, 60), "z": (40, 90, 200)}
+
+
+def view_matrix(turn: float, elevation: float = 12.0) -> np.ndarray:
+    """Rotation from model coordinates (z up) to a view: x to the right, y away from the
+    camera, z up the picture. ``turn``: degrees around the vertical axis."""
+    a, e = np.radians(turn), np.radians(elevation)
+    rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
+    return rx @ rz
+
+
+def offset_colors(d: np.ndarray, top: float) -> np.ndarray:
+    """Signed distance from the model: inside (negative) blue, on it pale, outside red."""
+    t = np.clip(np.asarray(d, float) / max(top, 1e-9), -1, 1)[:, None]
+    blue, pale, red = np.array([45.0, 105, 205]), np.array([226.0, 222, 214]), np.array([215.0, 60, 40])
+    return np.where(t < 0, pale + (blue - pale) * (-t), pale + (red - pale) * t)
+
+
+def scene_image(rows, *, views=VIEWS, panel: int = 300, title: str = "", footer: str = "",
+                centre: np.ndarray | None = None, fit: np.ndarray | None = None, supersample: int = 2) -> Image.Image:
+    """Rows of shaded meshes, each seen from every view in ``views`` ((name, turn) pairs), all at
+    one scale so sizes compare. ``rows``: (label, meshes, labels) with meshes (V, F, colour per
+    face) and labels (point, outward normal, text, colour[, key]), each text (or key, to show the
+    same text in several places) drawn once per view where it faces the camera most and nothing is
+    in front of it. ``fit``: points that must fit in every
+    panel (default: everything), to look closer at part of a scene; the rest is cut off at the
+    panel's edge. Each panel has a small key of the model's x, y, z axes."""
+    from scipy.spatial import cKDTree
+
+    k = max(1, int(supersample))
+    Rs = [view_matrix(t) for _, t in views]
+    allV = np.vstack([V for _, meshes, _ in rows for V, _, _ in meshes])
+    box = allV if fit is None else np.asarray(fit, float)
+    if centre is None:
+        centre = 0.5 * (box.min(axis=0) + box.max(axis=0))
+    lo = np.min([((box - centre) @ R.T).min(axis=0) for R in Rs], axis=0)
+    hi = np.max([((box - centre) @ R.T).max(axis=0) for R in Rs], axis=0)
+    s = 0.86 * min(panel / max(2 * max(-lo[0], hi[0]), 1e-9), panel / max(hi[2] - lo[2], 1e-9))
+    head = 30 if title else 6
+    cap = 22  # view names
+    left = 92  # row labels
+    width = left + panel * len(views)
+    height = head + cap + panel * len(rows) + (34 if footer else 26)
+    im = Image.new("RGB", (k * width, k * height), "white")
+    d = ImageDraw.Draw(im)
+    f = ImageFont.load_default(size=k * 14)
+    small = ImageFont.load_default(size=k * 12)
+    if title:
+        d.text((k * 10, k * 8), title, fill=INK, font=f)
+    for c, (name, _) in enumerate(views):
+        d.text((k * (left + panel * (c + 0.5)), k * (head + cap / 2)), name, fill=INK, font=f, anchor="mm")
+    zmid = 0.5 * (hi[2] + lo[2])
+    depth_tol = 0.03 * float(np.ptp(box, axis=0).max())
+    for r, (label, meshes, labels) in enumerate(rows):
+        top = head + cap + r * panel
+        for line, txt in enumerate(str(label).split("\n")):
+            d.text((k * 8, k * (top + panel / 2 - 8 + 16 * line)), txt, fill=INK, font=f if line == 0 else small,
+                   anchor="lm")
+        if not meshes:
+            continue
+        V = np.vstack([m[0] for m in meshes]) - centre
+        offs = np.cumsum([0] + [len(m[0]) for m in meshes[:-1]])
+        F = np.vstack([m[1] + o for m, o in zip(meshes, offs)])
+        C = np.vstack([np.asarray(m[2], float) for m in meshes])
+        for c, R in enumerate(Rs):
+            tile = Image.new("RGB", (k * panel, k * panel), "white")
+            td = ImageDraw.Draw(tile)
+            cx, cy = panel / 2, panel / 2 + s * zmid
+            v = V @ R.T
+            _draw(td, v, F, C, k * cx, k * cy, k * s)
+            if labels:
+                mid = v[F].mean(axis=1)
+                tree = cKDTree(mid[:, [0, 2]])
+                best: dict = {}  # each text (or key) once per view: where it faces the camera most
+                for item in labels:
+                    p, n, txt, col = item[:4]
+                    key = item[4] if len(item) > 4 else txt
+                    q = (np.asarray(p, float) - centre) @ R.T
+                    facing = -(np.asarray(n, float) @ R.T)[1]
+                    if facing < 0.15:
+                        continue  # faces away from the camera
+                    near = tree.query_ball_point(q[[0, 2]], r=6.0 / s)  # within 6 pixels
+                    if near and mid[near, 1].min() < q[1] - depth_tol:
+                        continue  # something is in front of it
+                    if key not in best or facing > best[key][0]:
+                        best[key] = (facing, q, col, txt)
+                for _, q, col, txt in best.values():
+                    x, y = k * (cx + q[0] * s), k * (cy - q[2] * s)
+                    td.text((x, y), txt, fill=col, font=small, anchor="mm", stroke_width=k * 2, stroke_fill="white")
+            _axes_key(td, R, k * 24, k * (panel - 24), k)
+            im.paste(tile, (k * (left + panel * c), k * top))
+    if footer:
+        d.text((k * 10, k * (height - 18)), footer, fill=INK, font=small, anchor="lm")
+    bar = next((b for b in (1.0, 0.5, 0.2, 0.1) if b * s <= width / 4), 0.1)
+    d.line([(k * (width - 30 - bar * s), k * (height - 14)), (k * (width - 30), k * (height - 14))], fill=INK,
+           width=3 * k)
+    d.text((k * (width - 38 - bar * s), k * (height - 14)), "1 cm" if bar == 1 else f"{10 * bar:g} mm", fill=INK,
+           font=small, anchor="rm")
+    return im.resize((width, height), Image.LANCZOS) if k > 1 else im
+
+
+def _axes_key(d: ImageDraw.ImageDraw, R: np.ndarray, x0: float, y0: float, k: int) -> None:
+    """Which way the model's x, y and z axes point in this view."""
+    f = ImageFont.load_default(size=k * 11)
+    for i, name in enumerate("xyz"):
+        v = R[:, i]
+        tip = (x0 + 16 * k * v[0], y0 - 16 * k * v[2])
+        col = AXIS_COLORS[name]
+        if np.hypot(v[0], v[2]) < 0.25:  # along the line of sight
+            d.ellipse([x0 - 2 * k, y0 - 2 * k, x0 + 2 * k, y0 + 2 * k], outline=col, width=k)
+            d.text((x0 + 5 * k, y0 + 5 * k), ("+" if v[1] < 0 else "-") + name, fill=col, font=f, anchor="lt")
+            continue
+        d.line([(x0, y0), tip], fill=col, width=2 * k)
+        d.text((x0 + 22 * k * v[0], y0 - 22 * k * v[2]), name, fill=col, font=f, anchor="mm")
+
+
+def disc(point: np.ndarray, normal: np.ndarray, radius: float, rgb, sides: int = 10,
+         lift: float = 0.02) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A small flat disc lying on a surface (to mark a spot such as an eye), as (V, F, colours)."""
+    n = np.asarray(normal, float)
+    n = n / max(np.linalg.norm(n), 1e-12)
+    a = np.cross(n, [1.0, 0, 0] if abs(n[0]) < 0.9 else [0, 1.0, 0])
+    a /= np.linalg.norm(a)
+    b = np.cross(n, a)
+    t = 2 * np.pi * np.arange(sides) / sides
+    c = np.asarray(point, float) + lift * n
+    V = np.vstack([c, c + radius * (np.outer(np.cos(t), a) + np.outer(np.sin(t), b))])
+    F = np.array([[0, 1 + i, 1 + (i + 1) % sides] for i in range(sides)])
+    return V, F, np.tile(np.asarray(rgb, float), (sides, 1))

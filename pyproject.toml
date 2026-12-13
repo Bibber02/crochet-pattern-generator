@@ -15,9 +15,11 @@ dev = ["pytest>=8", "hypothesis>=6"]
 build = ["PySide6>=6.6", "pyinstaller>=6.6"]
 examples = ["scikit-image"]  # only for making the teddy example model
 app = ["PySide6>=6.6"]
+mcp = ["mcp>=2.3,<3"]  # the MCP server for LLMs (crochetgen-mcp)
 
 [project.scripts]
 crochetgen = "crochetgen.cli:main"
+crochetgen-mcp = "crochetgen.mcp_server:main"
 
 [project.gui-scripts]
 crochetgen-app = "crochetgen.app.__main__:main"
