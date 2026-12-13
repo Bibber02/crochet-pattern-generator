@@ -97,7 +97,8 @@ def _gauge_row() -> tuple[QWidget, QCheckBox, QDoubleSpinBox, QDoubleSpinBox]:
     return w, own, st, rw
 
 
-_CAPTIONS = {"assembly": "Where the pieces go", "colors": "The finished piece in your yarn colours",
+_CAPTIONS = {"finished": "The model, and the finished toy with all its pieces sewn on",
+             "assembly": "Where the pieces go", "colors": "The finished piece in your yarn colours",
              "compare": "The model (grey) and the simulated stuffed piece (blue = close, red = off)",
              "preview": "The simulated stuffed piece", "chart": "The chart", "profile": "Outline: model and simulation"}
 
@@ -270,6 +271,9 @@ class MainWindow(QMainWindow):
         self.height3d.setValue(10)
         self.height3d.setSuffix(" cm tall (longest side)")
         f.addRow("Size", self.height3d)
+        self.stitch_size = QComboBox()
+        self.stitch_size.addItems(list(jobs.STITCH_SIZES))
+        f.addRow("Stitch size", self.stitch_size)
         self.effort = QComboBox()
         self.effort.addItems(list(jobs.EFFORTS))
         self.effort.setCurrentIndex(1)
@@ -329,7 +333,21 @@ class MainWindow(QMainWindow):
         f.addRow("One ball", ball)
         g, self.own_swatch, self.st, self.rw = _gauge_row()
         f.addRow("Exact size", g)
+        for sig in (self.yarn_weight.currentIndexChanged, self.hook.currentIndexChanged, self.own_swatch.toggled):
+            sig.connect(self._stitch_size_matters)
+        self._stitch_size_matters()
         return box
+
+    def _stitch_size_matters(self, *_):
+        """The stitch size setting picks the yarn and hook; someone who chose those has chosen it."""
+        free = (self.yarn_weight.currentIndex() == 0 and self.hook.currentIndex() == 0
+                and not self.own_swatch.isChecked())
+        self.stitch_size.setEnabled(free)
+        self.stitch_size.setToolTip(
+            "Smaller stitches follow the model more closely, above all its thin parts, but there are more\n"
+            "of them to make. The yarn and hook are recommended to match." if free else
+            "Your yarn, hook or swatch decides the stitch size. Set the yarn thickness and the hook\n"
+            "to 'Recommend for me' to choose it here.")
 
     def _colors_box(self) -> QWidget:
         box = QGroupBox()
@@ -418,6 +436,9 @@ class MainWindow(QMainWindow):
         self.check_panel = CheckPanel()  # shown when a model file has been prepared, to approve
         self.check_panel.accepted.connect(self.make_from_check)
         self.check_panel.rejected.connect(self.back_from_check)
+        from .liveview import FinishedPanel
+
+        self.finished_panel = FinishedPanel()  # shown with the result of a 3D model
         self.tabs.addTab(self.pattern_view, "Pattern")
         self.tabs.addTab(scroll, "Pictures")
         self.tabs.addTab(self.report_view, "Yarn and accuracy")
@@ -470,6 +491,7 @@ class MainWindow(QMainWindow):
                             shape=jobs.SHAPES[self.shape.currentText()], height_cm=self.height3d.value(),
                             gauge=gauge, effort=jobs.EFFORTS[self.effort.currentText()], colors=colors,
                             terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine,
+                            stitch_size=jobs.STITCH_SIZES[self.stitch_size.currentText()],
                             prepare=jobs.PREPARE[self.prepare3d.currentText()] if self.src_model.isChecked() else "off")
         return (jobs.run_3d, s), None
 
@@ -553,6 +575,11 @@ class MainWindow(QMainWindow):
             self.status.setText("Stopping: finishing the patterns being tested right now, then keeping "
                                 "the closest one.")
 
+    def _close_finished(self):
+        i = self.tabs.indexOf(self.finished_panel)
+        if i >= 0:
+            self.tabs.removeTab(i)
+
     def _done(self):
         self.make_btn.setEnabled(True)
         i = self.tabs.indexOf(self.live_panel)
@@ -588,9 +615,15 @@ class MainWindow(QMainWindow):
             self.pictures_lay.addWidget(cap)
             self.pictures_lay.addWidget(img)
         self.pictures_lay.addStretch(1)
+        self._close_finished()
+        show = 0
+        if out.finished is not None:
+            self.finished_panel.show_finished(out.finished)
+            self.tabs.insertTab(1, self.finished_panel, "Finished toy")
+            show = 1
         self.pdf_btn.setEnabled(out.pdf is not None)
         self.save_btn.setEnabled(True)
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentIndex(show)
         self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
         if getattr(out, "stopped_early", False):
             self.status.setText("Stopped early, as you asked: this is the closest pattern found until then.")
@@ -629,7 +662,7 @@ class MainWindow(QMainWindow):
     def _widgets(self):
         return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
                 "style2d": self.style2d, "smooth2d": self.smooth2d,
-                "height3d": self.height3d, "effort": self.effort, "prepare3d": self.prepare3d, "terms": self.terms, "hand": self.hand,
+                "height3d": self.height3d, "effort": self.effort, "stitch_size": self.stitch_size, "prepare3d": self.prepare3d, "terms": self.terms, "hand": self.hand,
                 "st": self.st, "rw": self.rw, "own_swatch": self.own_swatch, "colors3d": self.colors3d,
                 "yarn_weight": self.yarn_weight, "fibre": self.fibre, "strands": self.strands, "hook": self.hook,
                 "ball_g": self.ball_g, "ball_m": self.ball_m, "use_mine": self.use_mine}

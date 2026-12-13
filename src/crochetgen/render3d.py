@@ -208,3 +208,44 @@ def colored_preview(positions: np.ndarray, triangles: np.ndarray, rounds: list[l
         rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
         _draw(d, x @ (rx @ rz).T, triangles, tri_rgb, panel * k + panel / 2, 30 + panel / 2, s)
     return im
+
+
+def finished_image(finished, *, width: int = 1260, title: str = "", by_piece: bool = False) -> Image.Image:
+    """The model above the finished toy (``finish3d.Finished``: every piece simulated, stuffed and
+    sewn on), from the front, the side and the back."""
+    turns = (("front", 20.0), ("side", 110.0), ("back", 200.0))
+    V0, F0 = finished.model
+    toy = finished.meshes(by_piece=by_piece)
+    centre = 0.5 * (V0.min(axis=0) + V0.max(axis=0))
+    e = np.radians(12)
+    rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
+    views = []
+    for _, turn in turns:
+        a = np.radians(turn)
+        views.append(rx @ np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]))
+    allV = np.vstack([V0] + [V for V, _, _ in toy]) - centre
+    lo = np.min([(allV @ R.T).min(axis=0) for R in views], axis=0)
+    hi = np.max([(allV @ R.T).max(axis=0) for R in views], axis=0)
+    col = width // len(views)
+    s = 0.9 * min(col / (2 * max(-lo[0], hi[0])), 1.3 * col / (hi[2] - lo[2]))
+    row = int(s * (hi[2] - lo[2]) / 0.9)
+    head = 34 if title else 8
+    k = 2  # drawn twice as large, then shrunk: smooth edges
+    im = Image.new("RGB", (k * width, k * (head + 2 * (row + 26) + 26)), "white")
+    d = ImageDraw.Draw(im)
+    f = ImageFont.load_default(size=k * 14)
+    if title:
+        d.text((k * 10, k * 8), title, fill=INK, font=f)
+    F1 = np.vstack([F + n for (_, F, _), n in zip(toy, np.cumsum([0] + [len(V) for V, _, _ in toy[:-1]]))])
+    rows = [(V0, F0, np.tile(np.array([180.0, 180.0, 185.0]), (len(F0), 1)), "model"),
+            (np.vstack([V for V, _, _ in toy]), F1, np.vstack([C for _, _, C in toy]), "finished toy")]
+    for r, (V, F, C, what) in enumerate(rows):
+        top = head + r * (row + 26)
+        for c, ((name, _), R) in enumerate(zip(turns, views)):
+            mid = top + row / 2 + s * (hi[2] + lo[2]) / 2
+            _draw(d, (V - centre) @ R.T, F, C, k * col * (c + 0.5), k * mid, k * s)
+            d.text((k * col * (c + 0.5), k * (top + row + 12)), f"{what}, {name}", fill=INK, font=f, anchor="mm")
+    y = k * (head + 2 * (row + 26) + 10)
+    d.line([(k * (width - 30 - s), y), (k * (width - 30), y)], fill=INK, width=3 * k)
+    d.text((k * (width - 38 - s), y), "1 cm", fill=INK, font=f, anchor="rm")
+    return im.resize((im.width // k, im.height // k), Image.LANCZOS)

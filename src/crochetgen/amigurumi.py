@@ -34,10 +34,15 @@ class Fit:
     width_err: float
     shape_err_mean: float  # mean outline distance, as a fraction of the target's largest size
     shape_err_max: float
+    # how far off the size across is, averaged over all directions (3D comparisons only). Length
+    # and width alone jump about when the piece turns a little, or when the model has no clear
+    # longest side
+    size_err: float | None = None
 
     @property
     def score(self) -> float:
-        return self.shape_err_mean + 0.5 * abs(self.height_err) + 0.5 * abs(self.width_err)
+        size = 0.5 * abs(self.height_err) + 0.5 * abs(self.width_err) if self.size_err is None else self.size_err
+        return self.shape_err_mean + (size if self.size_err is None else 0.1 * size)
 
 
 @dataclass
@@ -172,7 +177,7 @@ def make_amigurumi(profile: Profile, gauge: Gauge, *, name: str = "Amigurumi", t
     return best
 
 
-def _with_notes(pattern: Pattern, counts: list[int], closed: bool) -> Pattern:
+def _with_notes(pattern: Pattern, counts: list[int], closed: bool, sewn: bool = False) -> Pattern:
     rows = list(pattern.rows)
     peak = int(np.argmax(counts))
     # Stuff before the opening gets small: at the first decreasing round below ~60% of the widest.
@@ -183,5 +188,6 @@ def _with_notes(pattern: Pattern, counts: list[int], closed: bool) -> Pattern:
     last = rows[-1]
     rows[-1] = Row(last.kind, last.items, last.stated_count, last.chain,
                    "fasten off, weave the tail through the front loops of the last round and pull closed"
-                   if closed else "fasten off, the top stays open")
+                   if closed else "fasten off and leave a long tail for sewing; stuff it through the open end"
+                   if sewn else "fasten off, the top stays open")
     return Pattern(rows, name=pattern.name, terms=pattern.terms, colors=pattern.colors)

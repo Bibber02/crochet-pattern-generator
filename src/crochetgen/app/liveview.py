@@ -11,7 +11,8 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPolygonF
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider, QVBoxLayout,
+                               QWidget)
 
 from ..live import Snapshot
 
@@ -145,9 +146,10 @@ class ShapeView(QWidget):
             p.img = None
         self.update()
 
-    def set_panel(self, i: int, meshes, caption: str, frame=None) -> None:
-        """``meshes``: [(V, F, rgb)], thinned here for drawing."""
-        thinned = [(*self.thinned(V, F), rgb) for V, F, rgb in meshes]
+    def set_panel(self, i: int, meshes, caption: str, frame=None, whole: bool = False) -> None:
+        """``meshes``: [(V, F, rgb)], thinned here for drawing unless ``whole`` (then ``rgb`` may be a
+        colour per triangle)."""
+        thinned = [(V, F, rgb) if whole else (*self.thinned(V, F), rgb) for V, F, rgb in meshes]
         self.panels[i] = _Panel(thinned, caption, frame)
         if self.basis is None and self.panels[i].V is not None:
             self.basis = _view_basis(None, self.panels[i].V)
@@ -339,14 +341,74 @@ class LivePanel(QWidget):
         self.info.setText(describe(s))
 
 
+class FinishedPanel(QWidget):
+    """The finished toy next to the model: every piece simulated, stuffed and sewn on. It can be
+    turned, pulled apart to see how the pieces join, and shown in yarn or piece colours."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        self.intro = QLabel("")
+        self.intro.setWordWrap(True)
+        v.addWidget(self.intro)
+        self.view = ShapeView()
+        v.addWidget(self.view, 1)
+        bar = QHBoxLayout()
+        self.apart_label = QLabel("Sewn together")
+        self.apart = QSlider(Qt.Orientation.Horizontal)
+        self.apart.setRange(0, 100)
+        self.apart.setToolTip("Slide to pull the pieces apart and see where each one goes")
+        self.apart_end = QLabel("Pulled apart")
+        self.by_piece = QCheckBox("Give each piece its own colour")
+        bar.addWidget(self.apart_label)
+        bar.addWidget(self.apart, 1)
+        bar.addWidget(self.apart_end)
+        bar.addSpacing(20)
+        bar.addWidget(self.by_piece)
+        v.addLayout(bar)
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        v.addWidget(self.info)
+        self.finished = None
+        self.apart.valueChanged.connect(self._draw)
+        self.by_piece.toggled.connect(self._draw)
+
+    def show_finished(self, finished) -> None:
+        self.finished = None  # no drawing while the controls are set
+        several = len(finished.pieces) > 1
+        for w in (self.apart_label, self.apart, self.apart_end, self.by_piece):
+            w.setVisible(several)
+        self.apart.setValue(0)
+        self.by_piece.setChecked(several and not finished.painted)
+        self.intro.setText("This is how the toy should look when it is crocheted, stuffed"
+                           + (" and sewn together" if several else "") + ", next to the model. Drag to turn.")
+        self.info.setText(finished.describe())
+        self.finished = finished
+        self.view.clear()
+        V, F = finished.model
+        self.view.set_basis(None, V, upright=True)
+        c = 0.5 * (V.min(axis=0) + V.max(axis=0))
+        self.view.set_panel(0, [(*thin(V, F, 2 * MAX_FACES), MODEL_RGB)], "Your model", whole=True, frame=(c, float(np.linalg.norm(V - c, axis=1).max())))
+        self._draw()
+
+    def _draw(self, *_) -> None:
+        if self.finished is None:
+            return
+        f = self.finished
+        triangles = sum(len(p.F) for p in f.pieces)
+        meshes = f.meshes(apart=self.apart.value() / 100, by_piece=self.by_piece.isChecked(),
+                          smooth=1 if 4 * triangles <= 3 * MAX_FACES else 0)
+        self.view.set_panel(1, meshes, "The finished toy", self.view.panels[0].frame, whole=True)
+
+
 def piece_list(split) -> str:
     """The pieces in plain words, for the check before making the pattern."""
     from collections import Counter
 
     kinds = Counter(p.label.split(" (")[0] for p in split.pieces)
-    names = {"body": "body", "head": "head", "leg": "leg", "tail": "tail", "ear": "ear", "part": "other part"}
+    names = {"body": "body", "head": "head", "leg": "leg", "tail": "tail", "ear": "ear", "arm": "arm", "part": "other part"}
     words = []
-    for k in ("body", "head", "leg", "tail", "ear", "part"):
+    for k in ("body", "head", "arm", "leg", "tail", "ear", "part"):
         n = kinds.get(k, 0)
         if n:
             words.append(f"{n} {names[k]}{'s' if n > 1 else ''}" if n > 1 else f"1 {names[k]}")
@@ -400,6 +462,7 @@ class CheckPanel(QWidget):
         notes = [n for n in P.notes + (split.notes if split is not None else []) if n]
         if notes:
             text += "\n" + "\n".join(n[:1].upper() + n[1:] + ("" if n.endswith(".") else ".") for n in notes)
+        text += "".join("\n" + a[:1].upper() + a[1:] + ("" if a.endswith(".") else ".") for a in P.advice)
         text += ("\nIf a part you want is missing or two parts should be one, go back and choose "
                  "'Keep every detail' or 'Smooth strongly' under Prepare for crochet.")
         self.info.setText(text)

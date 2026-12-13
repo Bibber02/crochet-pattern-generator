@@ -21,6 +21,7 @@ Everything here uses numpy and scipy only.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,7 @@ from .mesh3d import Surface
 
 SMOOTH = {"none": 0.0, "some": 0.35, "strong": 0.7}  # blur, in stitch widths
 Y_UP = np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]])  # (x, y, z) -> (x, -z, y)
+CORNER = 0.8  # of the ball's radius: in the corner of a box, a ball leaves 0.73 of it free
 MIN_TUBE = 6 / np.pi  # across the smallest crocheted tube (6 stitches around), in stitch widths
 
 
@@ -56,6 +58,7 @@ class Prepared:
     notes: list[str] = field(default_factory=list)
     rot: np.ndarray = field(default_factory=lambda: np.eye(3))  # file axes -> z up (applied first)
     split: object = None  # pieces3d.Split, once ``find_pieces`` has run
+    advice: list[str] = field(default_factory=list)  # about the stitch size, for the person to read
 
     def to_file(self, p: np.ndarray) -> np.ndarray:
         """A point (cm) back in the file's own coordinates."""
@@ -362,15 +365,87 @@ def find_pieces(P: Prepared, gauge: Gauge, *, log=None):
 
     say = log or (lambda *_: None)
     say("finding the parts to make separately")
-    limbs = sorted(limb_parts(P.surf, P.grid, gauge), key=lambda l: l.volume)
+    limbs = all_limbs(P.surf, P.grid, gauge)
     if not limbs and genus(P.surf) == 0:
         from .pieces3d import needs_split
 
         if not needs_split(P.surf, gauge):
             P.split = Split([Piece(P.surf, None, label="body")], [])
             return P.split
-    P.split = split_model(P.surf, gauge, log=log, limbs=[(P.surf.V[l.tip], l.level) for l in limbs])
+    P.split = split_model(P.surf, gauge, log=log, limbs=[(P.surf.V[l.tip], l.level, l.sure) for l in limbs])
     return P.split
+
+
+# ------------------------------------------------------------------ how fine the stitches must be
+
+@dataclass(frozen=True)
+class Detail:
+    """What decides the stitch size: how big the model is and how thin its parts are."""
+
+    longest_cm: float
+    area_cm2: float
+    thin_cm: float | None = None  # across the thinnest part that matters (a leg, a tail), if any
+
+
+def part_thickness(grid: Grid, *, ratio: float = 0.55, min_share: float = 0.004) -> list[tuple[float, float]]:
+    """(thickness in cm, share of the volume) of each part that sticks out and is clearly thinner
+    than the body: what opening the shape with a ball of ``ratio`` times its thickness takes away.
+    Thickness is twice the usual distance from the part's middle line to its surface."""
+    d = _edt(grid.inside, grid.pitch)
+    r = ratio * float(d.max())
+    core = (_edt(~(d >= r), grid.pitch) <= r) & grid.inside
+    away = _edt(~core, grid.pitch)
+    lab, n = ndi.label(grid.inside & ~core & (away > 0.3 * r))  # without the rind along the core's edges
+    if n == 0:
+        return []
+    ids = np.arange(1, n + 1)
+    share = np.bincount(lab.ravel(), minlength=n + 1)[1:] / max(int(grid.inside.sum()), 1)
+    reach = ndi.maximum(away, lab, index=ids)
+    ridge = (d >= ndi.maximum_filter(d, size=3)) & (lab > 0)  # the middle line
+    out = []
+    for k in ids:
+        if share[k - 1] < min_share or reach[k - 1] < 0.6 * r:
+            continue
+        mid = d[ridge & (lab == k)]
+        if len(mid):
+            # weighted towards the thicker cubes of the line: the tip's are thin for any part
+            out.append((2 * float(np.average(mid, weights=mid)), float(share[k - 1])))
+    return out
+
+
+def detail_of(V: np.ndarray, F: np.ndarray) -> Detail:
+    """Measure a model in cm (any mesh: parts may be loose or overlap)."""
+    c = V.mean(axis=0)
+    _, vec = np.linalg.eigh(np.cov((V - c).T))
+    longest = float(np.ptp((V - c) @ vec, axis=0).max())
+    pitch = longest / 110
+    grid, _ = keep_largest(voxelize(V, F, pitch, gap=1.5 * pitch))
+    parts = part_thickness(grid)
+    # the surface: cubes on the edge, each worth a little more than one face when it is slanted
+    edge = grid.inside & ~ndi.binary_erosion(grid.inside)
+    area = float(edge.sum()) * pitch ** 2 * 1.2
+    return Detail(longest, area, min((t for t, _ in parts), default=None))
+
+
+@lru_cache(maxsize=8)
+def _file_detail(path: str, stamp: float, height_cm: float | None, width_cm: float | None) -> Detail:
+    import trimesh
+
+    mesh = trimesh.load(path, force="mesh", process=True)
+    if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
+        raise ValueError("could not read a triangle mesh from the file")
+    V = np.asarray(mesh.vertices, float)
+    c = V.mean(axis=0)
+    _, vec = np.linalg.eigh(np.cov((V - c).T))
+    ext = np.sort(np.ptp((V - c) @ vec, axis=0))[::-1]
+    scale = height_cm / ext[0] if height_cm else width_cm / ext[1] if width_cm else 1.0
+    return detail_of((V - c) * scale, np.asarray(mesh.faces, np.int64))
+
+
+def model_detail(path: str | Path, *, height_cm: float | None = None, width_cm: float | None = None) -> Detail:
+    """Measure a model file at the size it will be made (remembered for the file)."""
+    p = Path(path)
+    return _file_detail(str(p), p.stat().st_mtime, height_cm, width_cm)
 
 
 # ------------------------------------------------------------------ parts that stick out
@@ -380,6 +455,9 @@ class Limb:
     tip: int  # vertex of the surface at the far end
     level: float  # distance (cm, along the surface from the tip) at which it meets the rest
     volume: float  # cm^3
+    verts: np.ndarray  # the surface's vertices on it
+    sure: bool = True  # False: small next to the rest, so only a part if it is big enough to crochet
+    short: bool = False  # it sticks out no further than the corner of a box might
 
 
 def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) -> list[Limb]:
@@ -408,7 +486,7 @@ def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) 
     core_lab, _ = ndi.label(core)
     sizes = np.bincount(lab.ravel(), minlength=n + 1)
     reach = ndi.maximum(d_core, lab, index=np.arange(1, n + 1))
-    min_vol = (2 * gauge.stitch_w_cm) ** 3
+    min_vol = (1.5 * gauge.stitch_w_cm) ** 3  # an ear: a magic ring and a round or two
     grow = int(np.ceil(0.3 * r / grid.pitch)) + 2
     out = []
     for k in range(1, n + 1):
@@ -430,8 +508,28 @@ def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) 
         tip = int(outer[np.argmax(np.linalg.norm(surf.V[outer] - surf.V[base].mean(axis=0), axis=1))])
         t = GeoTarget(surf, tip, gauge)
         level = float(np.median(t.phi[base]))
-        out.append(Limb(tip, level, float(sizes[k] * vox)))
+        out.append(Limb(tip, level, float(sizes[k] * vox), verts, short=bool(reach[k - 1] < CORNER * r)))
     return out
+
+
+def all_limbs(surf: Surface, grid: Grid, gauge: Gauge) -> list[Limb]:
+    """The parts that are thin next to the body, then those that are small next to what they are on
+    (ears on a big head), smallest first."""
+    small = [limb for limb in limb_parts(surf, grid, gauge, ratio=0.3) if not limb.short]
+    sticks_out = np.zeros(len(surf.V), dtype=bool)
+    for limb in small:
+        sticks_out[limb.verts] = True
+    # a short one (an ear) has to stick out next to a smaller ball too, or it is only the corner of
+    # a box or an animal's nose
+    out = [limb for limb in limb_parts(surf, grid, gauge) if not limb.short or sticks_out[limb.verts].any()]
+    taken = np.zeros(len(surf.V), dtype=bool)
+    for limb in out:
+        taken[limb.verts] = True
+    for limb in small:
+        if taken[limb.verts].mean() < 0.1:  # not just the thin end of a leg that was already found
+            limb.sure = False
+            out.append(limb)
+    return sorted(out, key=lambda limb: limb.volume)
 
 
 def _vertex_normals(surf: Surface) -> np.ndarray:

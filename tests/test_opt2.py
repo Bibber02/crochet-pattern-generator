@@ -6,7 +6,8 @@ import pytest
 
 from crochetgen import check, errors, write
 from crochetgen.calibrate import Calibration, TEST_PIECES, make_tests
-from crochetgen.inverse3d import dp_counts, height_runs
+from crochetgen.compare3d import kabsch
+from crochetgen.inverse3d import dp_counts, height_runs, size_gradient
 from crochetgen.make3d import DEFAULT_AMI_GAUGE as G
 from crochetgen.optimize3d import GPSurrogate
 from crochetgen.parallel import pmap
@@ -63,27 +64,30 @@ def test_taller_stitches_make_a_taller_piece_and_pattern_checks():
 
 def test_adjoint_gradient_matches_finite_differences():
     pat = pattern_from_counts([6, 12, 18, 18, 12, 6])
-    base = S.simulate(pat, G)
+    base = S.simulate(pat, G, tol=1e-8)
     p = base.aux["p"]
-    tgt = base.positions + np.random.default_rng(1).normal(0, 0.05, base.positions.shape)
+    tgt = base.positions * [0.97, 1.0, 1.06] + np.random.default_rng(1).normal(0, 0.03, base.positions.shape)
+
+    s0 = S.simulate(pat, G, pressure=p, x0=base.positions, tol=1e-8)
 
     def J(sim):
-        return 0.5 * np.sum((sim.positions - sim.positions.mean(0) - (tgt - tgt.mean(0))) ** 2)
+        R, t = kabsch(sim.positions, s0.positions)  # nothing holds the piece in place, so it may turn a little
+        x = sim.positions @ R.T + t
+        return 0.5 * np.sum((x - x.mean(0) - (tgt - tgt.mean(0))) ** 2)
 
-    s0 = S.simulate(pat, G, pressure=p, x0=base.positions)
     g = S.rest_gradient(s0, s0.positions - s0.positions.mean(0) - (tgt - tgt.mean(0)))
-    a = s0.aux
-    i = 3
-    sel = (a["kind"] == 0) & (a["owner"] == i)
-    pred = float(np.sum(g[sel] * a["rest"][sel]))
     e = 1e-4
-    rs = np.ones(len(s0.rounds))
-    up, dn = rs.copy(), rs.copy()
-    up[i] += e
-    dn[i] -= e
-    fd = (J(S.simulate(pat, G, pressure=p, round_scale=up, x0=s0.positions))
-          - J(S.simulate(pat, G, pressure=p, round_scale=dn, x0=s0.positions))) / (2 * e)
-    assert pred == pytest.approx(fd, rel=0.15, abs=1e-3)
+    solve = lambda **kw: J(S.simulate(pat, G, pressure=p, x0=s0.positions, tol=1e-8, **kw))
+    wide, tall = size_gradient(s0, g, len(s0.rounds))
+    for i in range(len(s0.rounds)):  # the stitches of one round a little wider or narrower
+        up, dn = np.ones(len(s0.rounds)), np.ones(len(s0.rounds))
+        up[i] += e
+        dn[i] -= e
+        fd = (solve(round_scale=up) - solve(round_scale=dn)) / (2 * e)
+        assert wide[i] == pytest.approx(fd, rel=0.03)
+    ones = np.ones(len(s0.graph.stitches))  # all stitches a little taller
+    fd = (solve(height=(1 + e) * ones) - solve(height=(1 - e) * ones)) / (2 * e)
+    assert tall == pytest.approx(fd, rel=0.03)
 
 
 def test_fabric_stiffness_changes_little_but_runs():

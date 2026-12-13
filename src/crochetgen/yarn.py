@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from .chart2d import Gauge
 
 # Hook sizes on sale (mm). Steel hooks below 2 mm are for thread.
-HOOKS_MM = (1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 8.0,
+HOOKS_MM = (1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 8.0,
             9.0, 10.0, 12.0, 15.0, 20.0, 25.0)
 
 
@@ -337,7 +337,9 @@ def plan_yarn(setup: YarnSetup, technique: str, ideal_thickness_mm: float | None
         else:
             target = ideal_thickness_mm or WEIGHT["worsted"].thickness_mm
             why = ideal_reason or "it is the most common thickness"
-        choices = [w for w in WEIGHTS if technique == "filet" or w.key != "lace"]
+        # thread only for lace, or when the piece is so small that it was asked for
+        thread = technique == "filet" or (technique == "amigurumi" and target < 1.2)
+        choices = [w for w in WEIGHTS if thread or w.key != "lace"]
         weight = min(choices, key=lambda w: abs(math.log(w.thickness_mm * math.sqrt(n) / target)))
         notes.append(f"Why this yarn: {why}.")
 

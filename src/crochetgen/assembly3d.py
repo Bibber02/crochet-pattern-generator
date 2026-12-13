@@ -11,11 +11,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .chart2d import Gauge
 from .geodesic3d import GeoResult, make_geodesic
 from .mesh3d import Surface, loop_length
-from .pieces3d import Join, Piece, Split
+from .pieces3d import Join, Piece, Split, end_gap, set_length
 from .stitches import Terms
 from .text import write
 
@@ -27,7 +28,6 @@ class PieceResult:
     count: int  # how many to make
     members: list[int]  # indices into the split's pieces
     geo: GeoResult
-    open_after: int | None = None  # the round where the part meets what it is sewn onto
 
 
 @dataclass
@@ -39,7 +39,7 @@ class Placement:
     centre_stitch: int
     rounds: tuple[int, int]
     around_cm: float
-    open_round: int | None
+    edge: int  # stitches in the open edge that is sewn on
 
 
 @dataclass
@@ -51,6 +51,7 @@ class AssemblyResult:
     warnings: list[str] = field(default_factory=list)
     split: Split | None = None
     painted: object = None
+    finished: object = None  # finish3d.Finished: all the pieces sewn together
 
 
 def _signature(p: Piece, j: Join | None) -> np.ndarray:
@@ -65,12 +66,15 @@ def twins(split: Split) -> list[list[int]]:
     join_of = {j.child: j for j in split.joins}
     sig = [_signature(p, join_of.get(i)) for i, p in enumerate(split.pieces)]
     tol = np.array([0.12, 0.15, 0.0, 0.10])  # area, volume, (length: absolute, below), join size
+    kind = [p.label.replace("left", "").replace("right", "") for p in split.pieces]
     groups: list[list[int]] = []
     for i in range(len(split.pieces)):
         for g in groups:
             a, b = sig[g[0]], sig[i]
+            # a left and a right one of the same thing: people make those alike even if the model's differ
+            slack = 2.5 if kind[i] == kind[g[0]] and kind[i] != split.pieces[i].label else 1.0
             same = (i in join_of) == (g[0] in join_of) and i in join_of
-            rel = np.abs(a - b) <= tol * np.maximum(np.abs(a), 1e-9)
+            rel = np.abs(a - b) <= slack * tol * np.maximum(np.abs(a), 1e-9)
             if same and rel[[0, 1, 3]].all() and abs(a[2] - b[2]) <= 0.35 * max(a[2], 1e-9):
                 g.append(i)
                 break
@@ -79,12 +83,61 @@ def twins(split: Split) -> list[list[int]]:
     return groups
 
 
-def placement(parent: GeoResult, loop: np.ndarray) -> tuple[int, int, tuple[int, int]]:
-    """Where a part's cut sits on the piece it is sewn onto: the stitch nearest its centre
-    (round, stitch, both from 1) and the rounds it covers."""
-    pts = parent.plan.points
+def open_end(p: Piece, level: float) -> None:
+    """Mark a part to be left open where it was cut off, ``level`` cm from its tip."""
+    if len(p.cap) == 0:
+        return
+    cap = np.zeros(len(p.surf.V), dtype=bool)
+    cap[p.cap] = True
+    p.surf.hidden = cap[p.surf.F].all(axis=1)
+    p.surf.opening = level
+
+
+def cover(p: Piece, loop: np.ndarray) -> None:
+    """Mark where a part is sewn onto piece ``p``, inside ``loop``."""
     c = loop.mean(axis=0)
-    r = float(np.linalg.norm(loop - c, axis=1).mean())
+    mid = p.surf.V[p.surf.F].mean(axis=1)
+    _, k = cKDTree(loop).query(mid)
+    under = np.linalg.norm(mid - c, axis=1) < 0.9 * np.linalg.norm(loop[k] - c, axis=1)
+    p.surf.covered = under if p.surf.covered is None else p.surf.covered | under
+
+
+def _depth(i: int, join_of: dict) -> int:
+    """How many pieces are between this one and the main piece (0: the main piece itself)."""
+    seen = set()
+    while i in join_of and i not in seen:
+        seen.add(i)
+        i = join_of[i].parent
+    return len(seen)
+
+
+def _meet(split: Split, g: list[int], join_of: dict, results: list[PieceResult], gauge: Gauge) -> None:
+    """Make a part as long as it has to be to reach the stuffed shape of what it is sewn onto, which is
+    a little off the model's: otherwise a head sits as much too low as the body is too short, and
+    everything on the head with it. ``g``: the parts made with this pattern."""
+    shape = {r.members[0]: (r.geo.aligned, r.geo.sim.triangles) for r in results}
+    gap = {}
+    for i in g:
+        j, p = join_of.get(i), split.pieces[i]
+        if j is not None and p.surf.opening is not None and p.uncapped is not None and j.parent in shape:
+            gap[i] = float(np.clip(end_gap(p, shape[j.parent]), -0.3 * j.child_level, 0.3 * j.child_level))
+    if not gap:
+        return
+    want = float(np.mean([join_of[i].child_level + d for i, d in gap.items()]))
+    for i in g:
+        level = join_of[i].child_level
+        by = want - level if i == g[0] else gap.get(i, 0.0)
+        if abs(by) > 0.1 * gauge.stitch_h_cm:
+            set_length(split.pieces[i], level, by)
+
+
+def placement(parent: GeoResult, seat: np.ndarray) -> tuple[int, int, tuple[int, int]]:
+    """Where a part is sewn onto a piece, with its edge along ``seat``: the stitch nearest the middle
+    (round, stitch, both from 1) and the rounds it covers. This goes by where the stitches are once
+    the piece is stuffed, which can be a round or two from where they were planned."""
+    pts = [parent.aligned[np.asarray(row)] for row in parent.sim.rounds]
+    c = seat.mean(axis=0)
+    r = float(np.linalg.norm(seat - c, axis=1).mean())
     best = (np.inf, 0, 0)
     covered = []
     for i, P in enumerate(pts):
@@ -102,20 +155,27 @@ def placement(parent: GeoResult, loop: np.ndarray) -> tuple[int, int, tuple[int,
 def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms.US, effort: str = "normal",
                   hand: str = "right", target_strain: float = 0.05, compression: float = 0.5,
                   jobs: int | None = None, stitches: str = "sc", log=None, step="auto", spacing="auto",
-                  iterations: int = 10, paint=None, colors: int | None = None, yarns=None) -> AssemblyResult:
+                  iterations: int = 10, paint=None, colors: int | None = None, yarns=None,
+                  model: Surface | None = None) -> AssemblyResult:
+    """``model``: the whole model the pieces were cut from, to compare the finished toy with."""
     say = log or (lambda *_: None)
     groups = twins(split)
-    # the main piece first, then the parts from largest to smallest
-    main = next(i for i, p in enumerate(split.pieces) if p.tip is None)
-    groups.sort(key=lambda g: (main not in g, -split.pieces[g[0]].surf.area))
+    # the main piece first, then the parts sewn onto it, from largest to smallest, then theirs
     join_of = {j.child: j for j in split.joins}
+    groups.sort(key=lambda g: (_depth(g[0], join_of), -split.pieces[g[0]].surf.area))
     results: list[PieceResult] = []
     letter_of: dict[int, str] = {}
     from . import live
 
     live.show_parts([(p.surf.V, p.surf.F) for p in split.pieces])
+    for i, p in enumerate(split.pieces):
+        if p.tip is not None and i in join_of:  # worked from the tip, left open where it is sewn on
+            open_end(p, join_of[i].child_level)
+    for j in split.joins:
+        cover(split.pieces[j.parent], j.loop)
     for n, g in enumerate(groups):
         letter = chr(ord("A") + n)
+        _meet(split, g, join_of, results, gauge)
         p = split.pieces[g[0]]
         label = p.label if len(g) == 1 else _pair_label(split, g)
         live.working_on(g, f"Piece {letter} of {len(groups)} ({label}{', made ' + str(len(g)) + ' times' if len(g) > 1 else ''})")
@@ -127,13 +187,7 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
                             target_strain=target_strain, compression=compression, log=log, jobs=jobs,
                             stitches=stitches, extra_cost=color_cost(paint, colors, yarns),
                             extra_seeds=color_seeds(p.surf, paint, colors, yarns) if p.tip is None else ())
-        open_after = None
-        if g[0] in join_of:
-            lv = join_of[g[0]].child_level
-            open_after = int(np.sum(geo.levels <= lv + 0.25 * gauge.stitch_h_cm))
-            if open_after >= len(geo.counts):
-                open_after = None
-        results.append(PieceResult(letter, label, len(g), list(g), geo, open_after))
+        results.append(PieceResult(letter, label, len(g), list(g), geo))
         for i in g:
             letter_of[i] = letter
     painted = None
@@ -142,21 +196,27 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
 
         painted = paint_results([r.geo for r in results], paint, n_colors=colors, yarns=yarns)
     by_letter = {r.letter: r for r in results}
+    from .finish3d import put_together, sew_together
+
+    say("putting the finished pieces together")
+    finished = put_together(model, split, results, painted) if model is not None else None
+    sewn = {q.index: q for q in (finished.pieces if finished is not None else sew_together(split, results))}
     places = []
     seen: dict[str, int] = {}
     for j in split.joins:
         parent = by_letter[letter_of[j.parent]]
         # a twin's parent pattern is the first of its group: its stitch positions stand for all
-        loop = j.loop
         if j.parent != parent.members[0]:
             continue  # sewn onto a copy of a piece: same place as on the first one
-        cr, cs, rr = placement(parent.geo, loop)
+        seat = sewn[j.child].seat
+        seat = j.loop if seat is None else seat - sewn[j.parent].moved
+        cr, cs, rr = placement(parent.geo, seat)
         child = by_letter[letter_of[j.child]]
         seen[child.letter] = seen.get(child.letter, 0) + 1
         nth = seen[child.letter] if child.count > 1 else 0
-        places.append(Placement(child.letter, nth, parent.letter, cr, cs, rr, loop_length(loop), child.open_after))
+        places.append(Placement(child.letter, nth, parent.letter, cr, cs, rr, loop_length(seat), child.geo.counts[-1]))
     text = _text(name, terms, results, places, painted)
-    report = _report(name, gauge, results, places, split)
+    report = _report(name, gauge, results, places, split, finished)
     if painted is not None:
         from .paint3d import color_report
 
@@ -166,6 +226,7 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
         warnings += r.geo.warnings
     out = AssemblyResult(results, places, text, report, warnings, split)
     out.painted = painted
+    out.finished = finished
     return out
 
 
@@ -196,40 +257,37 @@ def _text(name: str, terms: Terms, results: list[PieceResult], places: list[Plac
         while body and not body[0].strip():
             body.pop(0)
         lines.append(f"Piece {r.letter}: {r.label}" + (f", make {r.count}" if r.count > 1 else ""))
-        if r.open_after:
-            lines.append(f"  (round {r.open_after} is where it meets the piece it is sewn onto; the rounds after "
-                         "it close the end flat)")
         lines += body
         lines.append("")
     if places:
         lines.append("Assembly (stitch numbers count from the start of the round):")
         for pl in places:
-            lines.append("  " + _sew_line(pl, results))
+            lines.append("  " + _sew_line(pl))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _sew_line(pl: Placement, results: list[PieceResult]) -> str:
-    child = next(r for r in results if r.letter == pl.child)
-    how = ("stuff it, then sew the closed end" if pl.open_round is None else
-           f"either stop after round {pl.open_round}, stuff it and sew the open edge on, or finish the "
-           "flat end and sew that")
+def _sew_line(pl: Placement) -> str:
     span = (f"round {pl.rounds[0]}" if pl.rounds[0] == pl.rounds[1] else f"rounds {pl.rounds[0]} to {pl.rounds[1]}")
     which = f" ({_ordinal(pl.nth)})" if pl.nth else ""
-    return (f"Piece {pl.child}{which}: {how} onto piece {pl.parent}, centred on stitch {pl.centre_stitch} of "
-            f"round {pl.centre_round}, covering {span}; the join is about {pl.around_cm:.1f} cm around.")
+    return (f"Piece {pl.child}{which}: stuff it, then sew its open edge ({pl.edge} stitches) onto piece "
+            f"{pl.parent}, centred on stitch {pl.centre_stitch} of round {pl.centre_round}, covering {span}; "
+            f"the join is about {pl.around_cm:.1f} cm around.")
 
 
 def _ordinal(n: int) -> str:
     return {1: "first", 2: "second", 3: "third", 4: "fourth"}.get(n, f"number {n}")
 
 
-def _report(name: str, gauge: Gauge, results: list[PieceResult], places: list[Placement], split: Split) -> str:
+def _report(name: str, gauge: Gauge, results: list[PieceResult], places: list[Placement], split: Split,
+            finished=None) -> str:
     from .make3d import _confidence
 
     lines = [f"Model: {name}, made in {sum(r.count for r in results)} pieces "
              f"({len(results)} different patterns)",
              f"Gauge: {gauge.stitches_per_10cm:.3g} stitches x {gauge.rows_per_10cm:.3g} rounds per 10 cm", ""]
+    if finished is not None:
+        lines += [finished.describe(), ""]
     for r in results:
         f = r.geo.fit
         lines += [f"Piece {r.letter} ({r.label}){', make ' + str(r.count) if r.count > 1 else ''}: "
@@ -240,7 +298,9 @@ def _report(name: str, gauge: Gauge, results: list[PieceResult], places: list[Pl
                   f"  search: {r.geo.sims_total} simulations"]
         lines += [f"  note: {w}" for w in r.geo.warnings]
     if places:
-        lines += ["", "Assembly:"] + ["  " + _sew_line(p, results) for p in places]
+        lines += ["", "Assembly:"] + ["  " + _sew_line(p) for p in places]
+    if finished is not None:
+        lines += ["", "finished.png shows the finished toy next to the model."]
     lines += ["", "assembly.png shows where each piece sits on the model (one colour per piece)."]
     if split.notes:
         lines += [""] + [f"Note: {w}" for w in split.notes]
@@ -249,7 +309,7 @@ def _report(name: str, gauge: Gauge, results: list[PieceResult], places: list[Pl
 
 def write_assembly_files(out: Path, name: str, res: AssemblyResult) -> None:
     from .pdf import MARGIN, PAGE, _fit, _text_pages
-    from .render3d import compare_image, pieces_image
+    from .render3d import compare_image, finished_image, pieces_image
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "pattern.txt").write_text(res.pattern_text, encoding="utf-8")
@@ -284,6 +344,10 @@ def write_assembly_files(out: Path, name: str, res: AssemblyResult) -> None:
         pages = [page]
     else:
         pages = [page, _image_page(asm)]
+    if res.finished is not None:
+        toy = finished_image(res.finished, title=f"{name}: the model and the finished toy")
+        toy.save(out / "finished.png")
+        pages.insert(0, _image_page(toy))
     pages += _text_pages(f"{name}: instructions", res.pattern_text)
     pages[0].save(out / "pattern.pdf", save_all=True, append_images=pages[1:], resolution=150)
 

@@ -11,6 +11,7 @@ an amigurumi piece runs along one such line.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,12 +28,24 @@ class Surface:
     warnings: list[str] = field(default_factory=list)
     _cache: dict = field(default_factory=dict, repr=False)
     paint: object = field(default=None, repr=False)  # the model's colours (paint3d.Paint), if any
+    # a part that is sewn on: worked from its tip and left open where it was cut off, ``opening`` cm
+    # along the surface from the tip. ``hidden``: the faces that close the cut (nobody crochets those)
+    opening: float | None = None
+    hidden: np.ndarray | None = field(default=None, repr=False)
+    # faces that end up under a part that is sewn on: how they come out hardly matters
+    covered: np.ndarray | None = field(default=None, repr=False)
+    token: str = field(default_factory=lambda: uuid.uuid4().hex, repr=False)  # the same in every process
 
     def __getstate__(self):  # solver factorizations cannot be sent to other processes
         state = dict(self.__dict__)
         state["_cache"] = {}
         state["paint"] = None  # workers do not need the colours (a texture can be large)
         return state
+
+    @property
+    def shown(self) -> np.ndarray:
+        """The faces that are part of the finished piece."""
+        return self.F if self.hidden is None else self.F[~self.hidden]
 
     # ------------------------------------------------------------ basic measures
     @property
@@ -173,15 +186,22 @@ class Surface:
         running the same way round: clockwise seen from where ``phi`` is larger, which is
         the way a right-handed crocheter works with the right side outside."""
         V, F = self.V, self.F
-        val = phi - level
-        val = np.where(np.abs(val) < 1e-12, 1e-12, val)
-        s = val[F] > 0
-        cut = s.any(axis=1) & ~s.all(axis=1)
-        fi = np.nonzero(cut)[0]
+        # the faces sorted out once per distance field: many lines are cut from the same one
+        if self._cache.get("level_phi") is not phi:
+            pf = phi[F]
+            self._cache["level_phi"] = phi
+            self._cache["level_range"] = (pf.min(axis=1), pf.max(axis=1))
+        lo, hi = self._cache["level_range"]
+        near = np.nonzero((lo <= level + 1e-9) & (hi >= level - 1e-9))[0]
+        pf = phi[F[near]] - level
+        s = np.where(np.abs(pf) < 1e-12, 1e-12, pf) > 0
+        n_up = s.sum(axis=1)
+        fi = near[(n_up > 0) & (n_up < 3)]
         if len(fi) == 0:
             return []
         Fc = F[fi]
-        vc = val[Fc]
+        vc = phi[Fc] - level
+        vc = np.where(np.abs(vc) < 1e-12, 1e-12, vc)
         pos = vc > 0
         # the two edges of each cut face where the sign changes, in the order (0,1), (1,2), (2,0)
         ea, eb = np.array([0, 1, 2]), np.array([1, 2, 0])
@@ -256,13 +276,13 @@ def project_on_loop(p: np.ndarray, x: np.ndarray) -> np.ndarray:
     ab = b - a
     seg = np.linalg.norm(ab, axis=1)
     s = np.r_[0.0, np.cumsum(seg)]
-    out = np.empty(len(x))
-    for i, xi in enumerate(x):
-        t = np.clip(np.einsum("ij,ij->i", xi - a, ab) / np.maximum(seg ** 2, 1e-300), 0, 1)
-        d = np.linalg.norm(a + t[:, None] * ab - xi, axis=1)
-        k = int(np.argmin(d))
-        out[i] = s[k] + t[k] * seg[k]
-    return out
+    x = np.asarray(x, float)
+    # every point against every piece of the loop at once
+    xa = x[:, None, :] - a[None]
+    t = np.clip(np.einsum("nij,ij->ni", xa, ab) / np.maximum(seg ** 2, 1e-300), 0, 1)
+    off = xa - t[..., None] * ab[None]
+    k = np.einsum("nij,nij->ni", off, off).argmin(axis=1)
+    return s[k] + t[np.arange(len(x)), k] * seg[k]
 
 
 # ------------------------------------------------------------------ loading

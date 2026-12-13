@@ -126,7 +126,8 @@ class GPSurrogate:
 
 def cma(obj: Objective, theta0: np.ndarray, *, sigma: float = 0.08, budget: int = 60, seed: int = 0,
         lam: int | None = None, surrogate: bool = False) -> np.ndarray:
-    """(mu/mu_w, lambda)-CMA-ES (Hansen's tutorial form). Stops after ``budget`` new simulations.
+    """(mu/mu_w, lambda)-CMA-ES (Hansen's tutorial form). Stops after ``budget`` new simulations, or
+    when it only proposes patterns that were simulated before (with counts in sixes there are few).
     ``surrogate``: draw three times as many candidates and simulate only the ones a Gaussian
     process fitted to all scores so far predicts to be best (surrogate-assisted pre-selection)."""
     rng = np.random.default_rng(seed)
@@ -151,8 +152,10 @@ def cma(obj: Objective, theta0: np.ndarray, *, sigma: float = 0.08, budget: int 
         return m
     best_theta, best_f = m.copy(), obj(theta_plan(obj, m))
     archive_x, archive_f = [m.copy()], [best_f]
-    while obj.sims - start < budget and gen < 6 * budget:
+    stale = 0
+    while obj.sims - start < budget and stale < 3:
         gen += 1
+        had = obj.sims
         if surrogate and len(archive_x) >= 2 * n + 2:
             z = rng.standard_normal((3 * lam, n))
             y = z @ (B * D).T
@@ -175,6 +178,7 @@ def cma(obj: Objective, theta0: np.ndarray, *, sigma: float = 0.08, budget: int 
                 best_f, best_theta = f[-1], xi.copy()
         if len(f) < lam:
             break
+        stale = stale + 1 if obj.sims == had else 0
         f = np.array(f)
         order = np.argsort(f, kind="stable")
         ys = y[order[:mu]]
@@ -235,13 +239,16 @@ def count_search(obj: Objective, start: GeoResult, *, budget: int = 60) -> None:
 
 # ------------------------------------------------------------------ start points
 
-def fps_seeds(surf: Surface, n: int, first: list[int] | None = None) -> list[int]:
-    """``n`` vertices spread evenly over the surface (farthest-point sampling)."""
+def fps_seeds(surf: Surface, n: int, first: list[int] | None = None, among: np.ndarray | None = None) -> list[int]:
+    """``n`` vertices spread evenly over the surface (farthest-point sampling), or over the
+    vertices ``among``."""
     V = surf.V
+    out = np.ones(len(V), dtype=bool)
+    out[slice(None) if among is None else among] = False
     chosen = list(first or [int(np.argmin(V[:, 2]))])
     d = np.min(np.linalg.norm(V[:, None, :] - V[chosen][None], axis=2), axis=1)
     while len(chosen) < n:
-        i = int(np.argmax(d))
+        i = int(np.argmax(np.where(out, -1.0, d)))
         chosen.append(i)
         d = np.minimum(d, np.linalg.norm(V - V[i], axis=1))
     return chosen
@@ -300,6 +307,14 @@ def _run_method(obj: Objective, target: GeoTarget, method: str, *, step: int, sp
         portfolio(obj, target, budget=budget, seed=seed, rkw=rkw)
     elif method in ("hybrid", "hybrid-sc"):
         hybrid(obj, target, budget=budget, seed=seed, rkw=rkw, heights=method == "hybrid")
+    elif method in ("relax", "relax+counts"):
+        from .inverse3d import relaxed_search
+
+        r = refine(target, iterations=4, **rkw)
+        obj.add(r, len(r.history))
+        relaxed_search(obj, r, budget=budget - obj.sims)
+        if method == "relax+counts":
+            count_search(obj, obj.best, budget=budget - obj.sims)
     elif method in ("inverse", "inverse-sc"):
         from .inverse3d import inverse_stuffing
 
@@ -345,7 +360,7 @@ def hybrid(obj: Objective, target: GeoTarget, *, budget: int, seed: int = 0, rkw
     rng = np.random.default_rng(seed)
     r = refine(target, iterations=10, **rkw)
     obj.add(r, len(r.history))
-    turn = 0
+    turn = stuck = 0
     while obj.sims < budget:
         before, used = obj.best.fit.score, obj.sims
         inverse_stuffing(obj, obj.best, budget=budget - obj.sims, heights=heights)
@@ -360,5 +375,6 @@ def hybrid(obj: Objective, target: GeoTarget, *, budget: int, seed: int = 0, rkw
                 r = refine(target, iterations=min(10, chunk), start=st, **rkw)
                 obj.add(r, len(r.history))
         turn += 1
-        if obj.sims == used:  # nothing could even be tried
+        stuck = stuck + 1 if obj.sims - used < 4 and obj.best.fit.score >= before else 0
+        if stuck == 2 or obj.sims == used:  # hardly anything left to try
             break

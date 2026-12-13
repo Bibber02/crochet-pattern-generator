@@ -16,10 +16,8 @@ pattern is then simulated and scored like every other candidate.
 from __future__ import annotations
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 from .geodesic3d import GeoPlan, GeoTarget, plan, to_pattern
-from .mesh3d import closest_points
 from .simulate import HEIGHT, rest_gradient, simulate
 
 KINDS = (("sc", 1.0), ("hdc", 1.5), ("dc", 2.0))
@@ -130,65 +128,55 @@ def _resample_circular(v: np.ndarray, n: int) -> np.ndarray:
 
 # ------------------------------------------------------------------ the shape error and its gradient
 
-def _sample_with_weights(V, F, n, seed):
-    rng = np.random.default_rng(seed)
-    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
-    area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
-    f = rng.choice(len(F), size=n, p=area / area.sum())
-    u, v = rng.random(n), rng.random(n)
-    flip = u + v > 1
-    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
-    w = np.stack([1 - u - v, u, v], 1)
-    return f, w
+def shape_error(target_surf, sim, guide=None, delta: float = 0.005):
+    """The score (``compare3d.surface_fit``) and a gradient of a smooth version of it with respect
+    to the simulated positions: the mean distance both ways as a fraction of the model's length,
+    plus the size error averaged over all directions. Everything is measured at the same points
+    as the score itself, so the gradient points where the score goes down."""
+    from .compare3d import DIRECTIONS, ModelIndex, align, best_turn, kabsch, measure
 
-
-def shape_error(target_surf, sim, guide=None, samples: np.ndarray | None = None, delta: float = 0.005):
-    """The score (as geodesic3d.surface_fit computes it) and a gradient of a smooth version of
-    it with respect to the simulated positions: mean surface distance both ways as a fraction
-    of the model's length, plus half the length and width errors. Distances are measured on
-    points spread over the simulated surface, so the gradient goes to the stitches around them."""
-    from .geodesic3d import _kabsch, surface_fit
-
-    fit, X, _ = surface_fit(target_surf, sim, guide, n=4000)
-    R, t = _kabsch(sim.positions, X)
-    F = sim.triangles
-    _, axes = target_surf.principal_axes()
-    et = target_surf.extents(axes)
-    size = float(et[0])
-    eps = 1e-3 * size
-    f, w = _sample_with_weights(X, F, 6000, seed=11)
-    S = np.einsum("nk,nkd->nd", w, X[F[f]])
-    gS = np.zeros_like(S)
-    # simulated surface -> model
-    d, q = closest_points(S, target_surf)
-    ds = np.sqrt(d ** 2 + eps ** 2)
-    gS += (S - q) / ds[:, None] / len(S) * 0.5 / size
-    # model -> simulated surface
-    if samples is None:
-        samples = target_surf.sample(3000, seed=7)
-    dd, j = cKDTree(S).query(samples)
-    diff = S[j] - samples
-    dds = np.sqrt(dd ** 2 + eps ** 2)
-    np.add.at(gS, j, diff / dds[:, None] / len(samples) * 0.5 / size)
+    index = ModelIndex.of(target_surf)
+    X0, F = sim.positions, sim.triangles
+    if guide is not None:
+        R, t = kabsch(X0[: len(guide)], guide)
+        X, _ = align(index, X0 @ R.T + t, F)
+    else:
+        X = best_turn(index, X0, F)
+    fit, D = measure(index, X, F)
+    R, _ = kabsch(X0, X)
+    eps = 1e-3 * index.size
+    n = len(X)
     gX = np.zeros_like(X)
+
+    def push(i, g):
+        for k in range(3):
+            gX[:, k] += np.bincount(i, g[:, k], minlength=n)
+
+    # simulated surface -> model: the middles push their three corners
+    g = (D.mid - D.q_mid) * (D.w_mid / np.sqrt(D.d_mid ** 2 + eps ** 2))[:, None] * (0.5 / index.size)
     for k in range(3):
-        np.add.at(gX, F[f, k], w[:, k:k + 1] * gS)
-    # length and width: the real error, with the push spread over the outermost points
-    n_st = len(X) - 2
-    Y = X[:n_st]
-    for k in (0, 1):
-        a = axes[k]
-        proj = X @ a
-        err = float(proj.max() - proj.min()) / et[k] - 1
-        tau = 0.01 * size
-        wmax = np.exp((proj[:n_st] - proj.max()) / tau)
-        wmax /= wmax.sum()
-        wmin = np.exp((proj.min() - proj[:n_st]) / tau)
-        wmin /= wmin.sum()
-        coef = 0.5 * err / np.sqrt(err ** 2 + delta ** 2) / et[k]
-        gX[:n_st] += coef * np.outer(wmax - wmin, a)
-    g = gX @ R  # back to the simulation's own frame
-    return fit.score, g, fit
+        push(F[:, k], g / 3)
+    gX += (X - D.q_vert) * (D.w_vert / np.sqrt(D.d_vert ** 2 + eps ** 2))[:, None] * (0.5 / index.size)
+    # model -> simulated surface: each point pulls the triangle closest to it, shared over its corners
+    g = (D.q_model - index.check) / np.sqrt(D.d_model ** 2 + eps ** 2)[:, None] * (0.5 / index.size * D.w_model)[:, None]
+    f = F[D.face]
+    A, B, C = X[f[:, 0]], X[f[:, 1]], X[f[:, 2]]
+    N = np.cross(B - A, C - A)
+    NN = np.maximum(np.einsum("ij,ij->i", N, N), 1e-300)
+    wb = np.einsum("ij,ij->i", np.cross(D.q_model - A, C - A), N) / NN
+    wc = np.einsum("ij,ij->i", np.cross(B - A, D.q_model - A), N) / NN
+    for k, w in ((0, 1 - wb - wc), (1, wb), (2, wc)):
+        push(f[:, k], g * w[:, None])
+    # the size across in every direction: the push is spread over the outermost points
+    P = X @ DIRECTIONS.T
+    P[np.bincount(F.ravel(), minlength=n) == 0] = P[F[0, 0]]  # the helper point of an open end has no size
+    hi, lo = P.max(axis=0), P.min(axis=0)
+    err = (hi - lo) / index.across - 1
+    tau = 0.01 * index.size
+    wmax, wmin = np.exp((P - hi) / tau), np.exp((lo - P) / tau)
+    coef = 0.1 * err / np.sqrt(err ** 2 + delta ** 2) / index.across / len(DIRECTIONS)
+    gX += ((wmax / wmax.sum(axis=0) - wmin / wmin.sum(axis=0)) * coef) @ DIRECTIONS
+    return fit.score, gX @ R, fit  # back to the simulation's own frame
 
 
 # ------------------------------------------------------------------ the optimizer
@@ -221,10 +209,8 @@ def inverse_stuffing(obj, start, *, budget: int = 40, heights: bool = True, per_
     with the largest predicted gain. They are simulated; the best becomes current if it is
     better. Stops when no candidate improves or the budget is used."""
     from .geodesic3d import plan_key
-    from .graph import build_graph
 
     target: GeoTarget = obj.target
-    samples = target.surf.sample(3000, seed=7)
     step = obj.kw["step"]
     d_step = step if step > 1 else 1
     cur = start
@@ -235,22 +221,20 @@ def inverse_stuffing(obj, start, *, budget: int = 40, heights: bool = True, per_
         sim = cur.sim
         if sim.aux is None:
             break
-        g = build_graph(cur.pattern)
+        g = sim.graph
         n_r = len(g.rows)
         kinds0 = np.array([HEIGHT.get(st.kind, 1.0) for st in g.stitches])
         free = np.array([st.kind in ("sc", "hdc", "dc") and st.row > 0 and len(st.base) == 1 and
                          sum(1 for o in g.stitches[max(0, st.id - 1):st.id + 2] if o.base == st.base) == 1
                          for st in g.stitches])
-        J, dJdx, _ = shape_error(target.surf, sim, np.vstack(p0.points), samples)
+        J, dJdx, _ = shape_error(target.surf, sim, np.vstack(p0.points))
         ge = rest_gradient(sim, dJdx)
         a = sim.aux
         kind, owner, rest = a["kind"], a["owner"], a["rest"]
-        gu = np.zeros(n_r)
-        np.add.at(gu, owner[kind == 0], (ge * rest)[kind == 0])
+        gu, gv = size_gradient(sim, ge, n_r)
         sel = (kind == 1) & (owner >= 0)
         geta = np.zeros(len(kinds0))
         np.add.at(geta, owner[sel], (ge * rest / np.maximum(kinds0[np.maximum(owner, 0)], 1e-9))[sel])
-        gv = float((ge * rest)[sel].sum())
         geta[~free] = 0
         du = -gu / max(np.abs(gu).max(), 1e-12)
         dv = -float(np.sign(gv)) * min(1.0, abs(gv) / max(np.abs(gu).max(), 1e-12))
@@ -301,3 +285,81 @@ def inverse_stuffing(obj, start, *, budget: int = 40, heights: bool = True, per_
             cur = obj.best
         else:
             break
+
+
+def size_gradient(sim, ge: np.ndarray, n_rounds: int) -> tuple[np.ndarray, float]:
+    """From dJ/d(rest length): how J changes with the log of each round's stitch width, and with
+    the log of the stitch height. Every spring that gets longer counts: the stitches themselves, the
+    diagonals across them and the bend of the round."""
+    a = sim.aux
+    wide = a["with_width"] > 0
+    gu = np.bincount(a["owner"][wide], (ge * a["with_width"])[wide], minlength=n_rounds)
+    return gu, float(ge @ a["with_height"])
+
+
+# ------------------------------------------------------------------ continuous first, whole numbers after
+
+def relax(target: GeoTarget, start, *, steps: int = 15, smooth: float = 2e-4):
+    """The round lengths and round height that would fit the model best if stitches could be
+    fractional, starting from a real pattern ``start`` (a GeoResult).
+
+    The stitches stay as they are; each round's stitches get a width factor and all of them
+    one height factor. Every step simulates from the last shape at the same pressure (a few
+    milliseconds, as it hardly changes) and gets the exact downhill direction from the
+    adjoint method, so a dozen steps settle all rounds at once, where changing whole counts one
+    round at a time needs hundreds of simulations. Returns (log width factor per round, log
+    height factor, simulations used)."""
+    from scipy.optimize import minimize
+
+    p0, sim0 = start.plan, start.sim
+    g = sim0.graph
+    n_r = len(g.rows)
+    kinds0 = np.array([HEIGHT.get(st.kind, 1.0) for st in g.stitches])
+    guide = np.vstack(p0.points)
+    pressure = sim0.aux["p"]
+    # a round more or less off its neighbours' trend is noise, not shape
+    D2 = np.diff(np.eye(n_r), 2, axis=0) if n_r > 2 else np.zeros((1, n_r))
+    last = {"x": sim0.positions, "n": 0}
+
+    def value(z):
+        u, v = z[:n_r], float(z[n_r])
+        sim = simulate(start.pattern, target.gauge, pressure=pressure, x0=last["x"], round_scale=np.exp(u),
+                       height=kinds0 * np.exp(v), compression=start.compression, closed=not target.open,
+                       rim=p0.points[-1] if target.open else None)
+        last["x"], last["n"] = sim.positions, last["n"] + 1
+        J, dJdx, _ = shape_error(target.surf, sim, guide)
+        gu, gv = size_gradient(sim, rest_gradient(sim, dJdx), n_r)
+        bump = D2 @ u
+        return (J + smooth * float(bump @ bump) * n_r,
+                np.r_[gu + 2 * smooth * n_r * (D2.T @ bump), gv])
+
+    # the score is a few hundredths; scaled so the optimizer's first step is a few percent of size
+    res = minimize(lambda z: tuple(20 * q for q in value(z)), np.zeros(n_r + 1), jac=True, method="L-BFGS-B",
+                   bounds=[(-0.25, 0.25)] * n_r + [(-0.2, 0.2)],
+                   options=dict(maxiter=steps, maxfun=int(1.5 * steps) + 2, ftol=1e-4))
+    return res.x[:n_r], float(res.x[n_r]), last["n"]
+
+
+def relaxed_search(obj, start, *, budget: int = 40, rounds: int = 4) -> None:
+    """Search by relaxing (``relax``), writing the result as a real pattern (``dp_counts``: the
+    closest workable whole counts), simulating that, and starting again from the best until it
+    no longer helps. Then the single-round changes the gradient predicts to help most."""
+    begin = obj.sims
+    cur = start
+    target: GeoTarget = obj.target
+    for _ in range(rounds):
+        if obj.sims - begin >= budget or cur.sim.aux is None:
+            break
+        before = obj.best.fit.score
+        u, v, n = relax(target, cur)
+        obj.sims += (n + 1) // 2  # each costs about half a full simulation
+        found = None
+        for f in (1.0, 0.6):  # all the way, and a little short of it
+            p = _integerize(obj, cur.plan, cur.sim.graph, f * u, None, f * v, False)
+            s = obj(p)
+            if found is None or s < found:
+                found = s
+        if not obj.best.fit.score < before - 1e-4:
+            break
+        cur = obj.best
+    inverse_stuffing(obj, obj.best, budget=max(0, budget - (obj.sims - begin)), heights=False)
