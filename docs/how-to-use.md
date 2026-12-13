@@ -152,6 +152,16 @@ On the right are these tabs:
   stuffed and sewn on, next to your model. Drag to turn it. Slide **Pulled apart** to see
   where each piece goes, and tick **Give each piece its own colour** to tell them apart. The
   line below says how far the finished toy is from the model on average.
+- **Paint the chart** (flat patterns): fine-tune the colours by hand, square by square. Pick a
+  yarn in the row of colours, then click or drag over the chart (**Brush** makes the brush
+  wider). **Fill a patch** recolours all the touching squares of one colour at once, **Pick a
+  colour** (or a right-click) takes the colour of a square, and **Add colour…** paints with a
+  yarn the chart did not have yet (filet has blocks and spaces only). **Undo** and **Redo**
+  (Ctrl+Z, Ctrl+Y) step back and forth. Tick **Show the picture underneath** to compare with
+  your picture; hold Ctrl and scroll to zoom. The Pattern and Yarn tabs follow every change
+  straight away; the chart pictures and the PDF are made again when you look at them, open
+  the PDF or save. A colour you paint away completely is left out of the pattern, and the
+  others are lettered again from A. The report says how many squares you recoloured.
 - **Pictures**: the chart (flat patterns), or the finished toy as the app expects it
   to look once stuffed. Big toys are made in **pieces** (body, head, arms, ears…).
   One picture shows where each piece is sewn on.

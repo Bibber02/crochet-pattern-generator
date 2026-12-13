@@ -291,3 +291,52 @@ def test_going_back_from_the_check(win, qapp, tmp_path):
     win.check_panel.back_btn.click()
     assert win.tabs.indexOf(win.check_panel) < 0 and win.outcome is None
     assert "again" in win.status.text()
+
+
+def test_paint_tab_updates_the_pattern(qapp, tmp_path):
+    from pathlib import Path
+
+    EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+    from PySide6.QtCore import QPointF, QSettings, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent
+
+    from crochetgen.app.paintview import MARGIN_L, MARGIN_T
+    from crochetgen.app.window import MainWindow
+
+    win = MainWindow(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
+    win.picture.setText(str(EXAMPLES / "scene.png"))
+    out = jobs.run_2d(jobs.Settings2D(picture=str(EXAMPLES / "scene.png"), width_cm=20, colors=4), tmp_path / "o")
+    win.show_outcome(out)
+    i = win.tabs.indexOf(win.paint_panel)
+    assert i == 1 and win.tabs.tabText(i) == "Paint the chart"
+    panel = win.paint_panel
+    k = panel.add_color((200, 30, 30), "Cherry red")
+    assert panel.canvas.color == k
+    canvas = panel.canvas
+    canvas.set_cell(10)
+
+    def mouse(kind, r, c, button=Qt.MouseButton.LeftButton):
+        pos = QPointF(MARGIN_L + (c + 0.5) * canvas.cell, MARGIN_T + (r + 0.5) * canvas.cell * canvas.aspect)
+        ev = QMouseEvent(kind, pos, pos, button, button if kind != QEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton,
+                         Qt.KeyboardModifier.NoModifier)
+        {QEvent.Type.MouseButtonPress: canvas.mousePressEvent, QEvent.Type.MouseMove: canvas.mouseMoveEvent,
+         QEvent.Type.MouseButtonRelease: canvas.mouseReleaseEvent}[kind](ev)
+
+    mouse(QEvent.Type.MouseButtonPress, 2, 1)
+    mouse(QEvent.Type.MouseMove, 2, 8)  # a drag: every square between is painted
+    mouse(QEvent.Type.MouseButtonRelease, 2, 8)
+    assert (panel.painter.grid[2, 1:9] == k).all()
+    assert "Cherry red" in win.pattern_view.toPlainText()
+    assert win._paint_stale
+    mouse(QEvent.Type.MouseButtonPress, 10, 10, Qt.MouseButton.RightButton)  # pick a colour
+    assert panel.canvas.color == int(panel.painter.grid[10, 10])
+    canvas.grab()  # draws without errors
+    panel.undo()
+    assert "Cherry red" not in win.pattern_view.toPlainText().split("Row 1")[1]
+    panel.redo()
+    win.tabs.setCurrentWidget(win.scroll)  # the pictures are made again when looked at
+    assert not win._paint_stale
+    dest = win.save(str(tmp_path / "saved"))
+    assert "Cherry red" in (dest / "pattern.txt").read_text(encoding="utf-8")
+    win.close()

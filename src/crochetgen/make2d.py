@@ -74,6 +74,28 @@ class Result2D:
     problems: list[str]
     yarn_m: dict[str, float] | None
     yarn_plan: YarnPlan | None = None
+    job: "Job2D | None" = None  # how it was made: to write it again after the chart is recoloured
+
+
+@dataclass
+class Job2D:
+    """Everything besides the chart that the pattern, report and files are made from."""
+
+    technique: str
+    name: str
+    hand: Hand
+    terms: Terms
+    corner: Corner | None
+    lean: float
+    yarn: YarnUse | None
+    plan: YarnPlan | None
+    image: np.ndarray
+    yarns: list[Yarn] | None
+    min_patch: int
+    min_run: int
+    max_colors_per_row: int | None
+    max_changes_per_row: int | None
+    style_note: str | None
 
 
 def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge | None = None,
@@ -117,21 +139,33 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             # taken to be in the stitch the rows are worked in)
             gauge = Gauge(gauge.stitches_per_10cm, gauge.rows_per_10cm / 1.5)
     gauge = gauge or (SMOOTH_GAUGE if smooth_edges else DEFAULT_GAUGE[technique])
-    in_round = technique == "tapestry-round"
     if technique.startswith("tapestry") and max_colors_per_row is None:
         max_colors_per_row = 3  # more carried strands make thick, stiff fabric
 
-    starts, c2c_corner, square, notes = None, None, False, []
     if technique == "filet":
         chart = make_filet_chart(image, gauge, invert=invert, min_patch=min_patch, **size)
     else:
         chart = make_chart(image, gauge, n_colors=n_colors, yarns=yarns, min_patch=min_patch, min_run=min_run,
                            max_colors_per_row=max_colors_per_row, max_changes_per_row=max_changes_per_row,
                            style=style, smooth_edges=smooth_edges, **size)
-        notes.append(STYLE_NOTE[style])
-
     if technique == "c2c":
         corner = corner or (Corner.BOTTOM_RIGHT if hand is Hand.RIGHT else Corner.BOTTOM_LEFT)
+    job = Job2D(technique, name, hand, terms, corner if technique == "c2c" else None, lean, yarn, plan, image, yarns,
+                min_patch, min_run, max_colors_per_row, max_changes_per_row,
+                None if technique == "filet" else STYLE_NOTE[style])
+    return write_2d(chart, job, out_dir, pdf=pdf)
+
+
+def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf: bool = True,
+             painted: int = 0) -> Result2D:
+    """The pattern, report and files for a chart (made by ``make_2d``, or recoloured by hand since:
+    ``painted`` stitches changed)."""
+    technique, name, hand, terms, corner, lean = job.technique, job.name, job.hand, job.terms, job.corner, job.lean
+    yarn, plan, image, yarns = job.yarn, job.plan, job.image, job.yarns
+    in_round = technique == "tapestry-round"
+    starts, c2c_corner, square = None, None, False
+    notes = [job.style_note] if job.style_note else []
+    if technique == "c2c":
         text = c2c_text(chart, corner, terms, name)
         problems = check_c2c(c2c_rows(chart, corner), chart.cols, chart.rows)
         c2c_corner, square = corner.value, True
@@ -157,8 +191,8 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             starts = _alternating(chart.rows, hand)
 
     yarn_m = _yarn_metres(chart, technique, yarn) if yarn else None
-    report = _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_colors_per_row,
-                     max_changes_per_row, hand, corner if technique == "c2c" else None, lean, notes)
+    report = _report(chart, technique, yarn_m, yarn, problems, job.min_patch, job.min_run, job.max_colors_per_row,
+                     job.max_changes_per_row, hand, corner, lean, notes, painted)
     if plan is not None:
         report = _with_plan(report, chart, technique, plan, yarn, image, yarns)
     if out_dir is not None:
@@ -172,7 +206,7 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
         if pdf:
             write_pdf(out / "pattern.pdf", chart, name=name, report=report, instructions=text,
                       row_starts=starts, square=square, c2c_corner=c2c_corner)
-    return Result2D(chart, text, report, problems, yarn_m, plan)
+    return Result2D(chart, text, report, problems, yarn_m, plan, job)
 
 
 # ------------------------------------------------------------------ yarn thickness and amounts
@@ -292,7 +326,7 @@ def _yarn_metres(chart: Chart, technique: str, yarn: YarnUse) -> dict[str, float
 
 
 def _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_colors, max_changes,
-            hand, corner, lean, notes) -> str:
+            hand, corner, lean, notes, painted: int = 0) -> str:
     unit = UNITS[technique]
     w_cm, h_cm = chart.size_cm
     counts = chart.counts()
@@ -310,6 +344,11 @@ def _report(chart, technique, yarn_m, yarn, problems, min_patch, min_run, max_co
         + (f"; runs under {min_run} merged" if min_run > 1 else "")
         + (f"; at most {max_colors} colours per row" if max_colors else "")
         + (f"; at most {max_changes} colour changes per row" if max_changes is not None else ""),
+    ]
+    if painted:
+        lines.append(f"Recoloured by hand: {painted} {unit if painted != 1 else SINGULAR[unit]} "
+                     "(after the chart was made, so the cleanup above may no longer hold for them)")
+    lines += [
         "",
         "Colours:",
     ]
