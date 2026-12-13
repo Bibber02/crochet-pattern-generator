@@ -92,6 +92,7 @@ class Outcome:
     warnings: list[str] = field(default_factory=list)
     stopped_early: bool = False  # the person pressed Stop: the closest pattern found until then
     finished: object = None  # finish3d.Finished: the toy with all its pieces sewn on, to turn around
+    result: object = None  # make2d.Result2D: the chart, to recolour by hand (repaint_2d)
 
     @property
     def alerts(self) -> list[str]:
@@ -146,7 +147,27 @@ def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
                   style=s.style, smooth_edges=s.smooth_edges and s.technique == "graphgan",
                   name=Path(s.picture).stem, yarn_setup=s.yarn, out_dir=folder)
     say("Done")
-    return _collect(folder, res.pattern_text, res.report, res.problems)
+    out = _collect(folder, res.pattern_text, res.report, res.problems)
+    out.result = res
+    return out
+
+
+def repaint_2d(out: Outcome, painter, files: bool = True) -> Outcome:
+    """The pattern and report again for the chart as recoloured by hand (``recolor2d.Painter``),
+    and with ``files`` the chart pictures and the PDF too, in the same folder (a second or two
+    for a big chart; the text alone takes a moment). Returns the outcome to show."""
+    from ..make2d import write_2d
+
+    res = out.result
+    if res is None or getattr(res, "job", None) is None:
+        raise ValueError("only a flat pattern made in this window can be recoloured")
+    new = write_2d(painter.chart(), res.job, out.folder if files else None, painted=painter.changed())
+    if files:
+        fresh = _collect(out.folder, new.pattern_text, new.report, new.problems)
+    else:
+        fresh = Outcome(out.folder, new.pattern_text, new.report, list(out.pictures), out.pdf, list(new.problems))
+    fresh.result = new
+    return fresh
 
 
 STOPPED_NOTE = ("Stopped early when you asked: this is the closest pattern found up to then. "

@@ -115,6 +115,11 @@ class Chart:
     # (0: too thin for this chart, left out) ...
     # ... and the places where colour runs across a line (row, col, row, col; top row 0).
     leaks: list[tuple[int, int, int, int]] = field(default_factory=list, repr=False)
+    # Kept so a chart recoloured by hand can be judged again (recolor2d): the picture at a third
+    # of a row (smooth edges), and the picture's lines with the letter of the yarn they are in.
+    edge_target: np.ndarray | None = field(default=None, repr=False)
+    lines: object = field(default=None, repr=False)
+    ink_letter: str | None = None
 
     @property
     def rows(self) -> int:
@@ -599,9 +604,10 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
         grid = limit_row_colors(grid, pal_lab, target, max_colors_per_row)
     if max_changes_per_row is not None:
         grid = limit_row_changes(grid, pal_lab, target, max_changes_per_row)
-    line_width, leaks = None, []
+    line_width, leaks, lines, ink = None, [], None, None
     if drawing is not None and drawing.ink is not None:
-        line_width, leaks = drawing.line_width, drawing2d.leaks(grid, drawing2d.Lines(drawing))
+        lines = drawing2d.Lines(drawing)
+        line_width, leaks, ink = drawing.line_width, drawing2d.leaks(grid, lines), colours[drawing.ink]
     if smooth_edges:  # judged against what the chart draws: for a drawing, the sorted picture
         source = image if drawing is None else np.array([c for c, _ in colours], np.uint8)[drawing.labels]
     grid, colours = _drop_unused(grid, colours)
@@ -614,12 +620,15 @@ def make_chart(image: np.ndarray, gauge: Gauge, *, cols: int | None = None, widt
         raise ValueError(f"at most {len(letters)} colours are supported")
     palette = [PaletteColor(letters[remap[i]], colours[i][0], colours[i][1]) for i in range(len(colours))]
     palette.sort(key=lambda p: p.letter)
-    chart = Chart(remap[grid], palette, gauge, target, areas=st.areas, line_width=line_width, leaks=leaks)
+    chart = Chart(remap[grid], palette, gauge, target, areas=st.areas, line_width=line_width, leaks=leaks,
+                  lines=lines, ink_letter=next((p.letter for p in palette if (p.rgb, p.name) == tuple(ink)), None)
+                  if ink is not None else None)
     if smooth_edges:
         from .edges2d import edge_offsets, sub_row_error, sub_row_target
         sub = sub_row_target(source, nr, nc)
         lab = np.array([rgb8_to_oklab(np.array(p.rgb)) for p in palette])
         chart.edge_offsets = edge_offsets(chart.grid, lab, sub)
+        chart.edge_target = sub
         chart.edge_error = (sub_row_error(chart.grid, lab, sub), sub_row_error(chart.grid, lab, sub, chart.edge_offsets))
     return chart
 

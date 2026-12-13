@@ -10,6 +10,8 @@ the style used in almost all amigurumi patterns:
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from .pattern import Item, Op, Repeat
 
 Token = tuple[str, "str | None"]  # (stitch key, colour switch or None)
@@ -28,11 +30,24 @@ def runs(tokens: list[Token]) -> tuple[Op, ...]:
 
 
 def compress(tokens: list[Token]) -> tuple[Item, ...]:
+    return _compress(tuple(tokens))
+
+
+@lru_cache(maxsize=4096)  # rows that did not change (a chart recoloured by hand) are not searched again
+def _compress(tokens: tuple[Token, ...]) -> tuple[Item, ...]:
     n = len(tokens)
     best_items: tuple[Item, ...] = runs(tokens)
     best_cost = len(best_items)
     if n < 4:
         return best_items
+    # starts[i]: token i begins a new run; how many runs tokens[:a] and tokens[b:] have
+    starts = [1] + [0 if tokens[i][0] == tokens[i - 1][0] and tokens[i][1] is None else 1 for i in range(1, n)]
+    before = [0] * (n + 1)  # runs in tokens[:a]
+    for i in range(n):
+        before[i + 1] = before[i] + starts[i]
+
+    def runs_from(b: int) -> int:  # runs in tokens[b:]: the first one always starts a run
+        return 0 if b >= n else 1 + before[n] - before[b + 1]
     for length in range(2, n // 2 + 1):
         # match[i] is True when the token L places later repeats token i
         i = 0
@@ -53,14 +68,13 @@ def compress(tokens: list[Token]) -> tuple[Item, ...]:
                     if t < 2:
                         continue
                     end = start + t * length
-                    unit = tokens[start : start + length]
-                    unit_runs = runs(unit)
-                    if len(unit_runs) == 1:
+                    n_unit = 1 + before[start + length] - before[start + 1]
+                    if n_unit == 1:
                         continue  # a plain run, already handled by runs()
-                    pre, post = runs(tokens[:start]), runs(tokens[end:])
-                    cost = len(pre) + len(unit_runs) + 1 + len(post)
+                    cost = before[start] + n_unit + 1 + runs_from(end)
                     if cost < best_cost:
                         best_cost = cost
-                        best_items = pre + (Repeat(unit_runs, t),) + post
+                        best_items = (runs(tokens[:start]) + (Repeat(runs(tokens[start:start + length]), t),)
+                                      + runs(tokens[end:]))
             i = j + 1
     return best_items

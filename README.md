@@ -389,6 +389,18 @@ load, so no 3D program is needed first (`crochetgen/repair3d.py`):
   the shape there is a guess: the report and the app warn that the pattern may not match
   the model there. A model that encloses no space at all (a flat sheet) is refused
 
+## Fine-tuning a flat chart by hand
+
+After a flat pattern is made, the app's **Paint the chart** tab shows the chart one square per
+stitch. Paint squares (any brush width), fill a patch of touching squares, pick a colour from
+the chart or add a yarn, with undo and redo, and the picture can show through to compare. The
+written pattern, the yarn amounts, the chart pictures and the PDF are made again from the
+painted chart with the same writer as a new chart (`make2d.write_2d`): unused yarns are left
+out and the rest lettered again, smooth edges are placed again for the new outlines, and a
+drawing's line check is run again. From Python: `crochetgen.recolor2d.Painter`.
+
+![Painting the chart](docs/images/paint-the-chart.png)
+
 ## Refining a pattern with an AI assistant (MCP)
 
 Small judgement calls often matter more than another millimetre of fit: an ear that should stay
@@ -473,6 +485,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `patterns2d.py` | Graphgan and C2C instructions from a chart |
 | `render.py` | Chart PNG and SVG |
 | `make2d.py` | Picture to all output files in one call, yarn amounts, report |
+| `recolor2d.py` | A finished chart recoloured by hand: paint, fill, new yarns, undo |
 | `pdf.py` | Printable PDF |
 | `profile3d.py` | Outlines of round shapes: built-ins, outline files, meshes |
 | `amigurumi.py` | Outline to rounds, then simulate, compare and refine |
@@ -498,4 +511,5 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `cli.py` | `crochetgen` command |
 | `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
 | `app/window.py` | The app window |
+| `app/paintview.py` | The Paint the chart tab: recolour a flat chart by hand |
 | `app/__main__.py` | Starts the app; `--selftest FOLDER` checks a bundled build |

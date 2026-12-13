@@ -452,9 +452,15 @@ class MainWindow(QMainWindow):
         from .liveview import FinishedPanel
 
         self.finished_panel = FinishedPanel()  # shown with the result of a 3D model
+        from .paintview import PaintPanel
+
+        self.paint_panel = PaintPanel()  # shown with a flat pattern: recolour its chart by hand
+        self.paint_panel.changed.connect(self._painted)
+        self._paint_stale = False  # the chart was recoloured since the pictures and PDF were written
         self.tabs.addTab(self.pattern_view, "Pattern")
         self.tabs.addTab(scroll, "Pictures")
         self.tabs.addTab(self.report_view, "Yarn and accuracy")
+        self.tabs.currentChanged.connect(self._tab_changed)
         v.addWidget(self.tabs, 1)
         bar = QHBoxLayout()
         self.pdf_btn = QPushButton("Open the PDF")
@@ -612,8 +618,35 @@ class MainWindow(QMainWindow):
     def show_outcome(self, out: jobs.Outcome):
         self._done()
         self.outcome = out
+        self._paint_stale = False
         self.pattern_view.setPlainText(out.pattern_text)
         self.report_view.setPlainText(out.report)
+        self._show_pictures(out)
+        self._close_finished()
+        self._close_paint()
+        show = 0
+        if out.finished is not None:
+            self.finished_panel.show_finished(out.finished)
+            self.tabs.insertTab(1, self.finished_panel, "Finished toy")
+            show = 1
+        if getattr(out.result, "job", None) is not None:
+            self.paint_panel.show_chart(out.result.chart, self.picture.text() or None,
+                                        square=out.result.job.technique == "c2c")
+            self.tabs.insertTab(1, self.paint_panel, "Paint the chart")
+        self.pdf_btn.setEnabled(out.pdf is not None)
+        self.save_btn.setEnabled(True)
+        self.tabs.setCurrentIndex(show)
+        self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
+        if getattr(out.result, "job", None) is not None:
+            self.status.setText("Done. Read the pattern, fine-tune the colours under 'Paint the chart', "
+                                "then save the files.")
+        if getattr(out, "stopped_early", False):
+            self.status.setText("Stopped early, as you asked: this is the closest pattern found until then.")
+        if out.alerts:
+            self.status.setText("Done, but part of the model was missing and had to be guessed. See the message.")
+            QMessageBox.warning(self, APP_NAME, "\n\n".join(_sentence(a) for a in out.alerts))
+
+    def _show_pictures(self, out: jobs.Outcome):
         self._new_pictures()
         width = max(400, self.scroll.viewport().width() - 30)
         for p in out.pictures:
@@ -630,21 +663,44 @@ class MainWindow(QMainWindow):
             self.pictures_lay.addWidget(cap)
             self.pictures_lay.addWidget(img)
         self.pictures_lay.addStretch(1)
-        self._close_finished()
-        show = 0
-        if out.finished is not None:
-            self.finished_panel.show_finished(out.finished)
-            self.tabs.insertTab(1, self.finished_panel, "Finished toy")
-            show = 1
-        self.pdf_btn.setEnabled(out.pdf is not None)
-        self.save_btn.setEnabled(True)
-        self.tabs.setCurrentIndex(show)
-        self.status.setText("Done. Read the pattern, look at the pictures, then save the files.")
-        if getattr(out, "stopped_early", False):
-            self.status.setText("Stopped early, as you asked: this is the closest pattern found until then.")
-        if out.alerts:
-            self.status.setText("Done, but part of the model was missing and had to be guessed. See the message.")
-            QMessageBox.warning(self, APP_NAME, "\n\n".join(_sentence(a) for a in out.alerts))
+
+    # ---------------------------------------------------------------- recolouring a flat chart
+    def _close_paint(self):
+        i = self.tabs.indexOf(self.paint_panel)
+        if i >= 0:
+            self.tabs.removeTab(i)
+
+    def _painted(self):
+        """After a stroke: the pattern and report at once; pictures and PDF when they are looked at."""
+        if self.outcome is None or self.paint_panel.painter is None:
+            return
+        try:
+            self.outcome = jobs.repaint_2d(self.outcome, self.paint_panel.painter, files=False)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self._paint_stale = True
+        for view, text in ((self.pattern_view, self.outcome.pattern_text), (self.report_view, self.outcome.report)):
+            pos = view.verticalScrollBar().value()
+            view.setPlainText(text)
+            view.verticalScrollBar().setValue(pos)
+        self.status.setText("Chart recoloured: the pattern and yarn amounts are updated.")
+
+    def write_painted(self):
+        """Make the chart pictures and the PDF again for the recoloured chart."""
+        if not self._paint_stale or self.outcome is None:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.outcome = jobs.repaint_2d(self.outcome, self.paint_panel.painter, files=True)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._paint_stale = False
+        self._show_pictures(self.outcome)
+
+    def _tab_changed(self, i: int):
+        if self.tabs.widget(i) is self.scroll:
+            self.write_painted()
 
     def _new_pictures(self):
         self.pictures = QWidget()
@@ -653,12 +709,14 @@ class MainWindow(QMainWindow):
         self.scroll.setWidget(self.pictures)  # the old one is deleted with it
 
     def open_pdf(self):
+        self.write_painted()
         if self.outcome and self.outcome.pdf:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.outcome.pdf)))
 
     def save(self, folder: str | None = None):
         if not self.outcome:
             return
+        self.write_painted()
         if not folder:
             folder = QFileDialog.getExistingDirectory(self, "Save the pattern files in", str(Path.home()))
         if not folder:
