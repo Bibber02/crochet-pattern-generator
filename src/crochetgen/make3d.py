@@ -9,6 +9,7 @@ import numpy as np
 
 from .amigurumi import AmiResult, make_amigurumi
 from .chart2d import Gauge
+from .fabric3d import YarnModel, use_material
 from .pdf import MARGIN, PAGE, _fit, _page, _text_pages
 from .profile3d import Profile, builtin, profile_from_mesh, read_profile
 from .geodesic3d import make_geodesic, surface_fit
@@ -105,10 +106,17 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             compression: float = 0.5, method: str = "auto", spacing: str = "auto", hand: str = "right", effort: str = "normal", log=None,
             jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
             colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None,
-            prepare=None, stitch_size: str = "medium") -> Result3D:
+            prepare=None, stitch_size: str = "medium", short_rows: bool = False,
+            material: YarnModel | None = None) -> Result3D:
     """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
     ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
     both when the model is round and keeps the closer simulated result.
+
+    With ``material=YarnModel()``, use nonlinear stitch mechanics and compressible
+    stuffing. Then ``target_strain`` controls nominal firmness, with 0.05 regular.
+
+    With ``short_rows=True``, try paired turns in plain mesh patterns. Models
+    with colour data need ``colors=0`` to use this option.
 
     ``pieces`` (meshes only): ``auto`` makes a model that branches (arms, legs, ears) in separate
     pieces with sewing instructions, ``split`` always cuts off parts that stick out and branch,
@@ -136,21 +144,22 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             plan.notes.append("Tip: " + hint)
     gauge = gauge or DEFAULT_AMI_GAUGE
     if mesh is not None and method != "profile":
-        with pool(jobs):  # the same helper processes for every piece
+        with use_material(material), pool(jobs):  # the same helper processes for every piece
             return _make_mesh(Path(mesh), width_cm=width_cm, height_cm=height_cm, gauge=gauge, terms=terms, plan=plan,
                               name=name, axis=axis, start=start, step=step, iterations=iterations,
                               target_strain=target_strain, compression=compression, method=method,
                               spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
-                              pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir, prepare=prepare)
+                              pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir, prepare=prepare,
+                              short_rows=short_rows)
     from . import live
 
     live.begin(piece=name or shape or "")
     live.expect(2 * iterations if step == "auto" else iterations)
-    ami, warnings, name, chosen = _make_round(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm,
-                                              height_cm=height_cm, gauge=gauge, terms=terms, name=name, axis=axis,
-                                              start="bottom" if start == "auto" else start, step=step,
-                                              iterations=iterations, target_strain=target_strain,
-                                              compression=compression)
+    with use_material(material):
+        ami, warnings, name, chosen = _make_round(
+            shape=shape, profile=profile, mesh=mesh, width_cm=width_cm, height_cm=height_cm,
+            gauge=gauge, terms=terms, name=name, axis=axis, start="bottom" if start == "auto" else start,
+            step=step, iterations=iterations, target_strain=target_strain, compression=compression)
     text = write(ami.pattern)
     sharp = sharp_rounds(ami)
     report = _report(ami, gauge, chosen, sharp, warnings)
@@ -203,7 +212,7 @@ def _to_file(transform):
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
-               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None, prepare=None):
+               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None, prepare=None, short_rows=False):
     name = name or path.stem
     split = None
     if prepare is not None:
@@ -226,6 +235,8 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                        detail_cm=min(0.25, gauge.stitch_h_cm / 2))
     paint = surf.paint if colors != 0 else None
+    if short_rows and paint is not None:
+        raise ValueError("For short rows, choose one colour (ignore the model's colours) or set --colors 0.")
     if paint is not None and method == "auto":
         method = "geodesic"  # colours are placed on the stitches' positions on the model
     seed = _seed_from(start, surf, transform)
@@ -244,10 +255,10 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                                     target_strain=target_strain, compression=compression, jobs=jobs,
                                     stitches=stitches, log=log, step=step, spacing=spacing,
                                     iterations=iterations, paint=paint, colors=colors, yarns=yarns,
-                                    model=surf)
+                                    model=surf, short_rows=short_rows)
                 res.warnings = list(surf.warnings) + res.warnings
                 res.report = with_yarn(res.report, plan, _stitches_by_colour(
-                    [r.geo.counts for r in res.pieces], [r.count for r in res.pieces], res.painted), res.painted, yarns)
+                    [r.geo.pattern for r in res.pieces], [r.count for r in res.pieces], res.painted), res.painted, yarns)
                 if out_dir is not None:
                     write_assembly_files(Path(out_dir), name, res)
                 return res
@@ -256,6 +267,11 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                         compression=compression, log=log, jobs=jobs, stitches=stitches,
                         coords=_to_file(transform),
                         extra_cost=color_cost(paint, colors, yarns), extra_seeds=color_seeds(surf, paint, colors, yarns))
+    if short_rows:
+        from .shortrows3d import try_short_rows
+
+        geo = try_short_rows(geo, effort=effort, target_strain=target_strain, hand=hand, log=log,
+                             coords=_to_file(transform))
     chosen_method = "rounds along distance lines from the start point"
     round_note = None
     profile_sims = 0
@@ -307,7 +323,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         from .paint3d import color_report
 
         report = report.rstrip("\n") + "\n\n" + "\n".join(color_report(painted)) + "\n"
-    report = with_yarn(report, plan, _stitches_by_colour([geo.counts], [1], painted), painted, yarns)
+    report = with_yarn(report, plan, _stitches_by_colour([geo.pattern], [1], painted), painted, yarns)
     res = Result3D(geo, text, report, geo.warnings)
     res.painted = painted
     from .finish3d import finish_one
@@ -416,10 +432,10 @@ def _plan(setup, gauge, detail, stitch_size="medium"):
     return plan_yarn(setup, "amigurumi", ideal, why)
 
 
-def _stitches_by_colour(counts: list[list[int]], made: list[int], painted=None) -> dict[str, int]:
+def _stitches_by_colour(patterns, made: list[int], painted=None) -> dict[str, int]:
     """Stitches per yarn letter over all pieces (``made``: how many of each piece)."""
     if painted is None:
-        return {"A": int(sum(m * sum(c) for c, m in zip(counts, made)))}
+        return {"A": int(sum(m * sum(r.worked() for r in p.rows) for p, m in zip(patterns, made)))}
     out = {L: 0 for L in painted.palette.letters}
     for labels, m in zip(painted.labels, made):
         flat = np.concatenate(labels)
@@ -491,6 +507,24 @@ def _write_colors(path: Path, geo, painted, k: int, title: str) -> None:
                     title=f"{title}: simulated, in yarn colours").save(path)
 
 
+def _stretch_report(sim):
+    a = sim.aux
+    if "mean_extension" not in a:
+        return f"  mean absolute stitch strain {100*sim.mean_strain:.1f}%"
+    return (f"  stitch stretch averages {100*a['mean_extension']:.1f}% and peaks at "
+            f"{100*a['peak_extension']:.1f}% (compressed links count as zero)")
+
+
+def _material_report(sim):
+    from .fabric3d import FIRMNESS
+
+    if "material" not in sim.aux:
+        return []
+    setting = next((name for name, value in FIRMNESS.items() if value == sim.aux.get("firmness")), "custom")
+    return [f"Experimental yarn model with {setting} stuffing. Pressure varies with volume.",
+            "The stretch estimates describe stitch spacing. Check them against a sample in your yarn.", ""]
+
+
 def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, sims, chosen, tried, warnings,
                  hand) -> str:
     _, axes = surf.principal_axes()
@@ -499,15 +533,16 @@ def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, sims, chos
         f"Model: {et[0]:.1f} cm long, {et[1]:.1f} x {et[2]:.1f} cm across",
         f"Gauge: {gauge.stitches_per_10cm:.3g} stitches x {gauge.rows_per_10cm:.3g} rounds per 10 cm "
         "(a starting point: measure a swatch in your yarn and pass --gauge)",
-        f"Pattern: {len(counts)} rounds, {sum(counts)} stitches",
+        f"Pattern: {len(counts)} rounds, {len(sim.graph.stitches)} stitches",
         f"Method: {chosen}",
         "",
+        *_material_report(sim),
         "Simulated stuffed piece vs the model:",
         f"  length {et[0] * (1 + fit.height_err):.1f} cm ({fit.height_err * 100:+.1f}%)",
         f"  width  {et[1] * (1 + fit.width_err):.1f} cm ({fit.width_err * 100:+.1f}%)",
         f"  surface distance: mean {fit.shape_err_mean * 100:.1f}%, worst {fit.shape_err_max * 100:.1f}% "
         "of the model's length",
-        f"  stitches stretched by stuffing: {sim.mean_strain * 100:.1f}% on average",
+        _stretch_report(sim),
         f"  search: {sims} simulations in all, best score {fit.score:.3f} (lower is better)",
         f"  confidence: {_confidence(fit)}",
     ]
@@ -525,7 +560,7 @@ def _report_mesh(name, surf: Surface, gauge: Gauge, counts, sim, fit, sims, chos
 
 def _confidence(fit) -> str:
     m = fit.shape_err_mean
-    if m < 0.015 and abs(fit.height_err) < 0.05:
+    if m < 0.015 and max(abs(fit.height_err), abs(fit.width_err)) < 0.05 and fit.shape_err_max < 0.06:
         return "high (the simulated piece matches the model closely)"
     if m < 0.03:
         return "medium (recognisably the same shape, some differences)"
@@ -565,11 +600,12 @@ def _report(ami: AmiResult, gauge: Gauge, chosen: str, sharp: list[int], warning
         "(a starting point: measure a swatch in your yarn and pass --gauge)",
         f"Pattern: {len(ami.counts)} rounds, {stitches} stitches, {chosen}",
         "",
+        *_material_report(ami.sim),
         "Simulated stuffed piece vs target:",
         f"  width  {2 * r.max():.1f} cm ({f.width_err * 100:+.1f}%)",
         f"  height {np.ptp(z):.1f} cm ({f.height_err * 100:+.1f}%)",
         f"  outline distance: mean {f.shape_err_mean * 100:.1f}%, worst {f.shape_err_max * 100:.1f}% of the piece's size",
-        f"  stitches stretched by stuffing: {ami.sim.mean_strain * 100:.1f}% on average",
+        _stretch_report(ami.sim),
         f"  refinement: {len(ami.history)} simulations, score {ami.history[0][1].score:.3f} -> {f.score:.3f} (lower is better)",
     ]
     if sharp:

@@ -29,10 +29,27 @@ class Stitch:
 
 
 @dataclass
+class Turn:
+    """The two covered layers of a short-row pair, in round order.
+    The third layer replaces the original stitches on the live edge."""
+    start: int
+    base: list[int]
+    middle: list[int]
+
+
+@dataclass
 class StitchGraph:
     stitches: list[Stitch] = field(default_factory=list)
-    rows: list[list[int]] = field(default_factory=list)  # stitch ids per row, in working order
+    rows: list[list[int]] = field(default_factory=list)  # live ids per row, in working order
     in_the_round: bool = False
+    turns: dict[int, Turn] = field(default_factory=dict)
+
+    def before_turn(self, r: int) -> list[int]:
+        row = self.rows[r]
+        if r not in self.turns:
+            return row
+        t = self.turns[r]
+        return row[:t.start] + t.base + row[t.start + len(t.base):]
 
     def row_counts(self) -> list[int]:
         return [len(r) for r in self.rows]
@@ -48,9 +65,14 @@ class StitchGraph:
 def build_graph(pattern: Pattern) -> StitchGraph:
     """Build the stitch graph, raising ``PatternError`` if the pattern does not add up."""
     g = StitchGraph(in_the_round=pattern.in_the_round)
-    flat = pattern.flat()
+    flat = pattern.flat(include_short=False)
     for r, (row, stitches) in enumerate(zip(pattern.rows, flat)):
         ids: list[int] = []
+        if row.short is not None:
+            try:
+                row.turn_index()
+            except ValueError as exc:
+                raise PatternError(f"row {r + 1}: {exc}") from exc
         if row.kind in (RowKind.CHAIN, RowKind.CHAIN_RING):
             if r != 0:
                 raise PatternError(f"row {r + 1}: a foundation chain must be the first row")
@@ -86,6 +108,12 @@ def build_graph(pattern: Pattern) -> StitchGraph:
                 pos += sp.consumes
                 for _ in range(sp.produces):
                     ids.append(_add(g, r, "sc" if key == "inc" else key, color, base))
+                if row.short is not None and len(ids) == row.short.after:
+                    start = len(ids) - row.short.width
+                    covered = ids[start:]
+                    back = [_add(g, r, "sc", color, (b,)) for b in reversed(covered)]
+                    ids[start:] = [_add(g, r, "sc", color, (b,)) for b in reversed(back)]
+                    g.turns[r] = Turn(start, covered, back[::-1])
             if pos != len(below):
                 raise PatternError(
                     f"row {r + 1}: works {pos} of the {len(below)} stitches below, leaving {len(below) - pos} unworked"

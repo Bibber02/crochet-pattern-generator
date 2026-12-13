@@ -35,6 +35,9 @@ class Surface:
     # faces that end up under a part that is sewn on: how they come out hardly matters
     covered: np.ndarray | None = field(default=None, repr=False)
     token: str = field(default_factory=lambda: uuid.uuid4().hex, repr=False)  # the same in every process
+    # Simulated parent mesh in the model's frame. Used to score the seam
+    # before choosing a child's pattern, including when searching in parallel.
+    onto: tuple[np.ndarray, np.ndarray] | None = field(default=None, repr=False)
 
     def __getstate__(self):  # solver factorizations cannot be sent to other processes
         state = dict(self.__dict__)

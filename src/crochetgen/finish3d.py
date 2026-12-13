@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .compare3d import ModelIndex, best_turn, rule, spread_points, to_mesh
 from .mesh3d import Surface
@@ -151,27 +152,34 @@ def place_copy(X: np.ndarray, F: np.ndarray, start: int, edge: np.ndarray, surf:
     return best_turn(ModelIndex.of(surf), X, F, starts)
 
 
-def sew_on(X: np.ndarray, rounds: list[np.ndarray], onto: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    """Move a piece no further than it takes to bring its last round onto the surface it is sewn to,
-    then pull each edge stitch onto it; the two rounds before it follow partly. Someone who sews a leg
-    on puts it where it belongs: it goes in or out until it touches, not sideways. Returns the new
-    positions and how far the piece moved."""
-    X = X.copy()
-    edge = rounds[-1]
+def seam_shift(rim: np.ndarray, onto: tuple[np.ndarray, np.ndarray], tree: cKDTree) -> np.ndarray:
+    """Translation along the parent's normals that seats this open edge.
+    Used both during pattern selection and when assembling the winner."""
     V, F = onto
     moved = np.zeros(3)
     for _ in range(6):
-        _, q, f = to_mesh(X[edge], V, F)
+        X = rim + moved
+        _, q, f = to_mesh(X, V, F, tree=tree)
         n = np.cross(V[F[f, 1]] - V[F[f, 0]], V[F[f, 2]] - V[F[f, 0]])
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
         way = n.mean(axis=0)
         way /= max(np.linalg.norm(way), 1e-12)  # straight onto the surface
-        step = float(np.einsum("ij,ij->i", q - X[edge], n).mean() / max(float((n @ way).mean()), 0.3)) * way
-        X += step
+        step = float(np.einsum("ij,ij->i", q - X, n).mean() / max(float((n @ way).mean()), 0.3)) * way
         moved += step
         if np.linalg.norm(step) < 1e-4:
             break
-    _, q, _ = to_mesh(X[edge], V, F)
+    return moved
+
+
+def sew_on(X: np.ndarray, rounds: list[np.ndarray], onto: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Seat the rim, then pull each edge stitch onto the parent. The two
+    rounds before it follow partly. Return positions and translation."""
+    edge = rounds[-1]
+    V, F = onto
+    tree = cKDTree(V[F].mean(axis=1))
+    moved = seam_shift(X[edge], onto, tree)
+    X = X + moved
+    _, q, _ = to_mesh(X[edge], V, F, tree=tree)
     pull = q - X[edge]
     before = X.copy()
     X[edge] = q

@@ -50,6 +50,11 @@ def check(pattern: Pattern, stacking_rounds: int = 3) -> list[Issue]:
             issues.append(Issue(Severity.ERROR, n, "round in a pattern worked flat"))
 
         produced = row.produces()
+        if row.short is not None:
+            try:
+                row.turn_index()
+            except ValueError as exc:
+                issues.append(Issue(Severity.ERROR, n, str(exc)))
         if produced == 0:
             issues.append(Issue(Severity.ERROR, n, "row makes no stitches"))
         if row.kind is RowKind.MAGIC_RING:

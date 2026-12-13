@@ -56,12 +56,38 @@ class RowKind(str, Enum):
 
 
 @dataclass(frozen=True)
+class ShortRows:
+    """After making 'after' live stitches, turn back over the last 'width'
+    stitches, turn again and work forward over them. No turning chains."""
+
+    after: int
+    width: int
+
+
+@dataclass(frozen=True)
 class Row:
     kind: RowKind
     items: tuple[Item, ...] = ()
     stated_count: int | None = None  # the "(18)" at the end of a written row
     chain: int = 0  # only for RowKind.CHAIN / CHAIN_RING: usable chain stitches
     note: str = ""  # shown after the row as a comment, e.g. which yarns to carry
+    short: ShortRows | None = None
+
+    def turn_index(self) -> int:
+        """Validate a pair of short rows and return its operation boundary."""
+        if self.short is None:
+            raise ValueError("no short rows on this round")
+        if self.kind is not RowKind.ROUND:
+            raise ValueError("short rows need a round after the foundation")
+        e, k = self.short.after, self.short.width
+        if not (2 <= k < self.produces() and k <= e <= self.produces()):
+            raise ValueError("short rows must cover at least two stitches already made and less than a round")
+        count = 0
+        for i, (s, _) in enumerate(self.stitches(), 1):
+            count += spec(s).produces
+            if count == e:
+                return i
+        raise ValueError("a turn cannot split an increase")
 
     def stitches(self) -> list[tuple[str, str | None]]:
         """Flat list of (stitch key, colour or None meaning 'keep current yarn')."""
@@ -73,12 +99,16 @@ class Row:
         return sum(spec(s).consumes for s, _ in self.stitches())
 
     def produces(self) -> int:
+        """Number of live stitches. A pair of short rows replaces its own bases."""
         if self.kind in (RowKind.CHAIN, RowKind.CHAIN_RING):
             return self.chain
         if self.kind is RowKind.MAGIC_RING:
             # every stitch into the ring makes exactly one stitch; inc/dec are meaningless here
             return sum(1 for _ in self.stitches())
         return sum(spec(s).produces for s, _ in self.stitches())
+
+    def worked(self) -> int:
+        return self.produces() + (2 * self.short.width if self.short else 0)
 
 
 @dataclass
@@ -97,8 +127,10 @@ class Pattern:
     def starts_with_chain(self) -> bool:
         return bool(self.rows) and self.rows[0].kind in (RowKind.CHAIN, RowKind.CHAIN_RING)
 
-    def flat(self) -> list[list[tuple[str, str | None]]]:
-        """Every row expanded to explicit stitches with explicit colours.
+    def flat(self, *, include_short: bool = True) -> list[list[tuple[str, str | None]]]:
+        """Operations in working order with explicit colours. By default
+        this includes the two partial passes. The graph builder adds the
+        passes itself to record which stitch each operation works into.
 
         Colour carries over from stitch to stitch and row to row, as yarn does.
         Two patterns that crochet identically have identical ``flat()`` output,
@@ -111,10 +143,13 @@ class Pattern:
                 out.append([("ch", current)] * row.chain)
                 continue
             flat_row = []
-            for s, c in row.stitches():
+            cut = row.turn_index() if include_short and row.short else None
+            for i, (s, c) in enumerate(row.stitches(), 1):
                 if c is not None:
                     current = c
                 flat_row.append((s, current))
+                if i == cut:
+                    flat_row.extend([("sc", current)] * (2 * row.short.width))
             out.append(flat_row)
         return out
 

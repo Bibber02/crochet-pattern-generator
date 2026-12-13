@@ -6,7 +6,7 @@ worked into (rest length = stitch height). The surface between rounds is
 triangulated, and stuffing is modelled as pressure that pushes the surface
 outward, balanced by the fabric. The shape is the minimum of
 
-    stretching + shearing + bending - pressure x enclosed volume
+    stretching + shearing + bending + filling energy
 
 - *Stretching*: the stitch springs. Fabric bunches up more easily than it stretches.
 - *Shearing*: diagonal springs across each stitch (Provot 1995).
@@ -15,8 +15,9 @@ outward, balanced by the fabric. The shape is the minimum of
   by 1/n of a full turn at each. Without this the same pattern can settle into several
   different shapes (wrinkled one way or another), and which one came out depended on the solver.
 
-Pressure is tuned so stitches stretch by a few percent on average, about what firm
-stuffing does. Edge lengths plus a curvature term is also what Greer and Mould (2025) use to
+Classic mode uses -pressure x volume, tuning pressure for a chosen mean stretch.
+YarnModel uses a fixed quantity of compressible filling and nonlinear fabric.
+Edge lengths plus a curvature term is also what Greer and Mould (2025) use to
 predict real crocheted pieces (they found them similar, not identical, and use no pressure:
 that part is ours).
 
@@ -35,6 +36,7 @@ import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
 from .chart2d import Gauge
+from .fabric3d import Filling, YarnModel, current_material
 from .graph import build_graph
 from .pattern import Pattern, RowKind
 
@@ -128,8 +130,21 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
         for lst, v, t in ((rest, length, float), (stiff, k, float), (kind, kd, np.int64), (owner, who, np.int64)):
             lst.append(np.broadcast_to(np.asarray(v, dtype=t), len(i)))
 
-    for ri, row in enumerate(rounds):
+    foundation = [g.before_turn(i) for i in range(len(rounds))]
+    for ri, row in enumerate(foundation):
         springs(row, np.roll(row, -1), widths[ri], 1.0, STITCH, ri)
+    # Two open strips on top of the original arc. Their ends share the
+    # neighbouring stitches outside the turn, where the edge steps down.
+    # Never close a partial row into a tiny ring.
+    strips = []
+    for ri, turn in g.turns.items():
+        edge = rounds[ri]
+        a, b = turn.start, turn.start + len(turn.base)
+        left, right = edge[a - 1], edge[b % len(edge)]
+        for low, high in ((turn.base, turn.middle), (turn.middle, edge[a:b])):
+            chain = [left, *high, right]
+            springs(chain[:-1], chain[1:], widths[ri], 1.0, STITCH, ri)
+            strips.append((ri, left, low, high, right))
     up = [(st.id, b) for st in g.stitches for b in st.base] + [(bottom, i) for i in rounds[0]]
     who = np.array([a if a != bottom else b for a, b in up])
     up = np.array(up)
@@ -147,7 +162,7 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
     for k in range(len(ring)):
         tris.append((bottom, ring[(k + 1) % len(ring)], ring[k]))
     diag, diag_at = [], []
-    for ri, row in enumerate(rounds[1:], start=1):
+    for ri, row in enumerate(foundation[1:], start=1):
         m = len(row)
         for k in range(m):
             s, t = g.stitches[row[k]], g.stitches[row[(k + 1) % m]]
@@ -161,6 +176,13 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
                 tris.append((a, t.id, s.id))
                 diag += [(s.id, b), (t.id, a)]
                 diag_at += [(ri, hgt[t.id]), (ri, hgt[s.id])]
+    for ri, left, low, high, right in strips:
+        # A fan at each turn closes the side for the pressure integral.
+        tris.extend([(left, low[0], high[0]), (low[-1], right, high[-1])])
+        for a, b, s, t in zip(low, low[1:], high, high[1:]):
+            tris.extend([(a, b, t), (a, t, s)])
+            diag.extend([(s, b), (t, a)])
+            diag_at.extend([(ri, hgt[t]), (ri, hgt[s])])
     for k in range(len(last)):
         tris.append((last[k], last[(k + 1) % len(last)], top))
     if ks > 0 and diag:
@@ -173,15 +195,21 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
     vals = [np.ones(m), -np.ones(m)]
     if kb > 0:
         # around: the stitch before, this one, the one after; made to turn 2 pi / n at each stitch
-        for ri, row in enumerate(rounds):
-            n_r = len(row)
-            if n_r < 5:
+        arcs = [(ri, row, True) for ri, row in enumerate(foundation)]
+        arcs += [(ri, high, False) for ri, _, _, high, _ in strips]
+        for ri, row, circular in arcs:
+            around = len(rounds[ri])
+            n_r = len(row) if circular else len(row) - 2
+            if around < 5 or n_r <= 0:
                 continue
             at = m + np.arange(n_r)
             rows += [at, at, at]
-            cols += [np.roll(row, 1), np.asarray(row), np.roll(row, -1)]
+            if circular:
+                cols += [np.roll(row, 1), np.asarray(row), np.roll(row, -1)]
+            else:
+                cols += [np.asarray(row[:-2]), np.asarray(row[1:-1]), np.asarray(row[2:])]
             vals += [np.ones(n_r), np.full(n_r, -2.0), np.ones(n_r)]
-            rest.append(np.full(n_r, 2 * widths[ri] * np.sin(np.pi / n_r)))
+            rest.append(np.full(n_r, 2 * widths[ri] * np.sin(np.pi / around)))
             stiff.append(np.full(n_r, kb))
             kind.append(np.full(n_r, BEND))
             owner.append(np.full(n_r, ri))
@@ -238,7 +266,7 @@ def _initial(g, rounds, bottom, top, gauge):
         if ri == 0:
             phase = 0.0
         else:
-            phase = angle[g.stitches[row[0]].base[0]]
+            phase = angle[g.stitches[g.before_turn(ri)[0]].base[0]]
         rad = max(m * w / (2 * np.pi), 0.2 * w)
         for k, sid in enumerate(row):
             a = phase + 2 * np.pi * k / m
@@ -259,11 +287,32 @@ def _cross(a, b):
 class _Balance:
     """The energy of one piece, its gradient, and a solver for where the forces balance."""
 
-    def __init__(self, G, rest, stiff, kind, tris, n, compression):
+    def __init__(self, G, rest, stiff, kind, tris, n, compression, *,
+                 material=None, filling=None, width=None):
+        self.filling = filling
+        self.nonlinear = material is not None
+        if self.nonlinear:
+            stiff = stiff.copy()
+            stiff[kind == STITCH] *= material.course
         self.G, self.GT = G, G.T.tocsr()
         self.rest, self.stiff = rest, stiff
         # fabric bunches up more easily than it stretches; bending is the same both ways
         self.squash = np.where(kind == BEND, stiff, stiff * compression)
+        if self.nonlinear:
+            # U = k*extension^2/2 + q*extension^4/4. The artificial
+            # closing and rim spokes have no yarn hardening term.
+            links = (kind == STITCH) | (kind == STEM)
+            self.q_tension = np.zeros_like(rest)
+            self.q_compression = np.zeros_like(rest)
+            for q, k, coefficient in ((self.q_tension, stiff, material.tension),
+                                      (self.q_compression, self.squash, material.packing)):
+                q[links] = k[links] * coefficient / rest[links]**2
+                shear = kind == SHEAR
+                q[shear] = k[shear] * material.shear / rest[shear]**2
+                # Curvature is a second difference. Use stitch width as its
+                # scale, including when a straight column has zero rest bend.
+                bend = kind == BEND
+                q[bend] = k[bend] * material.fold / width**2
         self.tris, self.n = tris, n
         m = len(tris)
         self.corner = sp.csr_matrix((np.ones(3 * m), (tris.T.ravel(), np.tile(np.arange(m), 3))), shape=(n, m))
@@ -281,12 +330,38 @@ class _Balance:
         ext = L - self.rest
         k = np.where(ext < 0, self.squash, self.stiff)
         f = k * ext
+        elastic = 0.5 * float(f @ ext)
+        if self.nonlinear:
+            q = np.where(ext < 0, self.q_compression, self.q_tension)
+            hard = q * ext * ext * ext
+            elastic += 0.25 * float(hard @ ext)
+            f += hard
         grad = self.GT @ ((f / np.maximum(L, 1e-12))[:, None] * d)
         a = x[self.tris[:, 0]]
         N = _cross(x[self.tris[:, 1]] - a, x[self.tris[:, 2]] - a)
         vol = float(np.einsum("ij,ij->", a, N)) / 6.0
+        if self.filling is not None:
+            bulk, p, _ = self.filling.response(vol)
+        else:
+            bulk = -p * vol
         grad -= (p / 6.0) * (self.corner @ N)  # the surface is closed, so the volume's gradient is this simple
-        return 0.5 * float(f @ ext) - p * vol, grad
+        return elastic + bulk, grad
+
+    def derivatives(self, x, kind):
+        """Radial tangent, force/length and negative rest derivative of force."""
+        lengths = np.linalg.norm(self.G @ x, axis=1)
+        ext = lengths - self.rest
+        k = np.where(ext < 0, self.squash, self.stiff)
+        q = np.where(ext < 0, self.q_compression, self.q_tension)
+        extra = q * ext**2
+        tangent = k + 3 * extra
+        transverse = (k + extra) * ext / np.maximum(lengths, 1e-12)
+        transverse[lengths == 0] = tangent[lengths == 0]
+        # On yarn links and diagonals q itself scales as rest^(-2).
+        response = tangent.copy()
+        moving = (kind != BEND) & (kind != HELPER)
+        response[moving] += 2 * extra[moving] * ext[moving] / self.rest[moving]
+        return dict(tangent=tangent, transverse=transverse, response=response)
 
     def solve(self, x, p, tol, max_iter=2000, memory=8):
         """L-BFGS from ``x``, with the inverse of the fabric's stiffness matrix as the first guess of
@@ -329,7 +404,8 @@ class _Balance:
 
 def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_strain: float = 0.05,
              compression: float = 0.5, max_iter: int = 2000, init=None, round_scale=None, height=None,
-             pressure: float | None = None, x0=None, tol: float = TOLERANCE, rim=None) -> SimResult:
+             pressure: float | None = None, x0=None, tol: float = TOLERANCE, rim=None,
+             material: YarnModel | None = None, filling: Filling | None = None) -> SimResult:
     """``init``: optional starting positions as (points per round, bottom point, top point),
     e.g. the stitches laid out on the 3D model; the default stacks circles. ``x0``: a full
     position array to start from (e.g. the previous solution, for a small change).
@@ -337,7 +413,14 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
     ``target_strain``: average stretch from stuffing (0.05 = 5%). ``compression``: how much
     easier the fabric squashes than stretches (1 = same). Both are calibration settings to be
     set from measured test pieces. ``pressure``: fixed stuffing pressure instead (no tuning).
+    ``material=YarnModel()`` enables nonlinear fabric and a fixed amount of
+    filling estimated from the pattern. Then target_strain sets nominal
+    firmness and actual strain is an output. Supply ``filling`` for a known
+    quantity or ``pressure`` for a constant load instead.
     ``round_scale`` / ``height`` / ``rim``: see ``_structure``. ``tol``: see ``TOLERANCE``."""
+    if filling is not None and pressure is not None:
+        raise ValueError("use either fixed pressure or compressible filling")
+    material = material or current_material()
     g, rounds, bottom, top, G, rest, stiff, tris, meta = _structure(pattern, gauge, closed, round_scale, height, rim)
     n_st = len(g.stitches)
     if x0 is not None:
@@ -350,8 +433,22 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
         for row, q in zip(rounds, pts):
             x[row] = q
         x[bottom], x[top] = b, t
+    if x0 is None:
+        # Separate the three layers at the turn, for either initialisation.
+        # The solver is free to move every point, including both ends.
+        for ri, turn in g.turns.items():
+            upper = rounds[ri][turn.start:turn.start + len(turn.base)]
+            mid = x[upper].copy()
+            below = np.array([x[list(g.stitches[j].base)].mean(axis=0) for j in turn.base])
+            x[turn.base] = (mid + below) / 2
+            x[turn.middle] = mid
+            x[upper] += (mid - below) / 2
     kind = meta["kind"]
-    sys_ = _Balance(G, rest, stiff, kind, tris, n_st + 2, compression)
+    if material is not None and filling is None and pressure is None:
+        filling = material.filling(pattern, gauge, target_strain, closed=closed)
+        meta["firmness"] = target_strain
+    sys_ = _Balance(G, rest, stiff, kind, tris, n_st + 2, compression, material=material,
+                    filling=filling, width=gauge.stitch_w_cm)
     if sys_.volume(x) < 0:
         tris = tris[:, ::-1].copy()
         sys_.tris = tris
@@ -365,8 +462,8 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
     force = tol * gauge.stitch_w_cm
     r_eff = max(len(r) for r in rounds) * gauge.stitch_w_cm / (2 * np.pi)
     iters, ok = 0, False
-    if pressure is not None:
-        p = pressure
+    if pressure is not None or filling is not None or target_strain == 0:
+        p = pressure if pressure is not None else 0.
         x, iters, ok = sys_.solve(x, p, force, max_iter)
     else:
         # find the pressure that gives the wanted stretch: roughly solved shapes first (each starts
@@ -385,9 +482,20 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
             p *= float(np.clip((target_strain / mean) ** (1 / slope), 0.3, 3.0))
         x, it, ok = sys_.solve(x, p, force, max_iter)
         iters += it
-    strain = np.abs(stretch(x))
+    signed = stretch(x)
+    strain = np.abs(signed)
+    meta.update(mean_extension=float(signed.clip(min=0).mean()), peak_extension=max(0., float(signed.max())))
     shown = tris if closed else tris[(tris != top).all(axis=1)]  # open: drop the helper cap
-    aux = dict(G=G, rest=rest, stiff=stiff, squash=sys_.squash, tris=tris, p=p, **meta)
+    if material is not None:
+        meta.update(material=material, **sys_.derivatives(x, kind))
+    if filling is not None:
+        volume = sys_.volume(x)
+        _, p, slope = filling.response(volume)
+        ok = ok and volume > 0
+        a, b, c = (x[tris[:, k]] for k in range(3))
+        dv = (sys_.corner @ _cross(b - a, c - a)) / 6.
+        meta.update(filling=filling, volume=volume, volume_mode=np.sqrt(slope) * dv.ravel())
+    aux = dict(G=G, rest=rest, stiff=sys_.stiff, squash=sys_.squash, tris=tris, p=p, **meta)
     return SimResult(x, shown, rounds, bottom, top if closed else None,
                      float(strain.mean()), float(strain.max()), ok, iters, aux, g)
 
@@ -402,8 +510,8 @@ def _skew(v: np.ndarray) -> np.ndarray:
                      np.stack([-v[:, 1], v[:, 0], z], -1)], 1)
 
 
-def hessian(sim: SimResult):
-    """Sparse Hessian of the energy (fabric - pressure x volume) at the solution."""
+def _sparse_hessian(sim: SimResult):
+    """Local Hessian, holding the current pressure fixed."""
     a = sim.aux
     x = sim.positions
     G, rest, tris, p = a["G"], a["rest"], a["tris"], a["p"]
@@ -413,7 +521,11 @@ def hessian(sim: SimResult):
     u = d / L[:, None]
     k = np.where(L < rest, a["squash"], a["stiff"])
     uu = u[:, :, None] * u[:, None, :]
-    K = k[:, None, None] * (uu + (1 - rest / L)[:, None, None] * (np.eye(3) - uu))
+    if "tangent" in a:
+        K = (a["tangent"][:, None, None] * uu
+             + a["transverse"][:, None, None] * (np.eye(3) - uu))
+    else:
+        K = k[:, None, None] * (uu + (1 - rest / L)[:, None, None] * (np.eye(3) - uu))
     m = len(rest)
     i3 = np.arange(3 * m).reshape(m, 3)
     blocks = sp.csr_matrix((K.ravel(), (np.repeat(i3, 3, axis=1).ravel(), np.tile(i3, (1, 3)).ravel())),
@@ -442,6 +554,16 @@ def hessian(sim: SimResult):
     return (H + V).tocsc()
 
 
+def hessian(sim: SimResult):
+    """Energy Hessian. A compressible filling adds a rank-one term,
+    applied implicitly so it never produces a dense stitch-by-stitch matrix."""
+    H = _sparse_hessian(sim)
+    v = sim.aux.get("volume_mode")
+    if v is None:
+        return H
+    return sp.linalg.aslinearoperator(H) + sp.linalg.aslinearoperator(v[:, None]) @ sp.linalg.aslinearoperator(v[None])
+
+
 def rest_gradient(sim: SimResult, dJdx: np.ndarray) -> np.ndarray:
     """dJ/d(rest length) of every spring, for a function J of the solved positions whose
     gradient is ``dJdx`` (n, 3). One sparse solve (the adjoint method)."""
@@ -461,13 +583,19 @@ def rest_gradient(sim: SimResult, dJdx: np.ndarray) -> np.ndarray:
     Q, _ = np.linalg.qr(np.array(modes).T)
     gv = g.ravel()
     gv = gv - Q @ (Q.T @ gv)
-    H = hessian(sim)
+    H = _sparse_hessian(sim)
     eps = 1e-6 * float(np.abs(H.diagonal()).mean())
-    lam = splu((H + eps * sp.identity(3 * n, format="csc")).tocsc(), permc_spec="MMD_AT_PLUS_A").solve(gv)
+    lu = splu((H + eps * sp.identity(3 * n, format="csc")).tocsc(), permc_spec="MMD_AT_PLUS_A")
+    lam = lu.solve(gv)
+    v = sim.aux.get("volume_mode")
+    if v is not None:
+        # Sherman-Morrison for H + vv^T, v = sqrt(-dp/dV) grad V.
+        z = lu.solve(v)
+        lam -= z * ((v @ lam) / (1 + v @ z))
     lam = lam - Q @ (Q.T @ lam)
     lam = lam.reshape(n, 3)
     a = sim.aux
     d = a["G"] @ x
     L = np.maximum(np.linalg.norm(d, axis=1), 1e-12)
-    k = np.where(L < a["rest"], a["squash"], a["stiff"])
+    k = a["response"] if "response" in a else np.where(L < a["rest"], a["squash"], a["stiff"])
     return k * np.einsum("ij,ij->i", d / L[:, None], a["G"] @ lam)

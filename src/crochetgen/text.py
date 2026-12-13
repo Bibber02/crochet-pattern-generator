@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import re
 
-from .pattern import Item, Op, Pattern, Repeat, Row, RowKind
+from .compress import compress
+from .pattern import Item, Op, Pattern, Repeat, Row, RowKind, ShortRows
 from .stitches import Terms, aliases, spec
 
 _TURN_CHAIN = {"sc": 1, "slst": 1, "inc": 1, "dec": 1, "hdc": 2, "dc": 3}
@@ -38,13 +39,18 @@ class ParseError(ValueError):
 
 # ---------------------------------------------------------------- writing
 
-def write(pattern: Pattern) -> str:
+def write(pattern: Pattern, *, explain_turns: bool = True) -> str:
     t = pattern.terms
     lines = [f"Pattern: {pattern.name}", f"Terms: {t.value}"]
     if pattern.colors:
         lines.append("Colors: " + ", ".join(f"{k} = {v}" for k, v in pattern.colors.items()))
     lines.append("")
     rows = pattern.rows
+    if explain_turns and any(row.short for row in rows):
+        lines += ["# Short rows add height on one side. Turn without chaining. Start each pass in the stitch just made.",
+                  "# After the forward pass, resume at the next unused base. If the round is complete, start the next one.",
+                  "# Use only the live tops around the edge for the round total and for sewing.",
+                  "# If the pair covers the round marker, move it to the first stitch of the forward pass.", ""]
     label = "R" if pattern.in_the_round else "Row "
     i = 0
     while i < len(rows):
@@ -64,6 +70,14 @@ def write(pattern: Pattern) -> str:
                 break  # the last row of a range must turn the same way as the others
             j += 1
         body = _items(row.items, t)
+        if row.short:
+            cut = row.turn_index()
+            tokens = row.stitches()
+            sc, width = spec("sc").name(t), row.short.width
+            body = _items(compress(tokens[:cut]), t)
+            body += f", turn, {sc} {width} back, turn, {sc} {width} forward"
+            if cut < len(tokens):
+                body += ", " + _items(compress(tokens[cut:]), t)
         if row.kind is RowKind.MAGIC_RING:
             body += " in magic ring"
         if row.kind is RowKind.ROW:
@@ -109,6 +123,8 @@ def _item(item: Item, t: Terms) -> str:
 _ROW_RE = re.compile(r"^(?:R|Row\s*|Round\s*|Rnd\s*)(\d+)(?:\s*-\s*(\d+))?\s*:\s*(.*?)\s*(?:\((\d+)\))?\s*$", re.I)
 _FOUND_RE = re.compile(r"^Foundation\s*:\s*ch\s*(\d+)(.*)$", re.I)
 _TURN_RE = re.compile(r",?\s*(?:ch\s*\d+\s*,\s*)?turn\s*$", re.I)
+_SHORT_RE = re.compile(r",\s*turn\s*,\s*(sc|dc)\s+(\d+)\s+back\s*,\s*turn\s*,\s*"
+                       r"\1\s+(\d+)\s+forward(?=\s*,|\s*$)", re.I)
 _RING_RE = re.compile(r"\s+in\s+(?:the\s+)?(?:magic\s+ring|mr)\s*$", re.I)
 _REPEAT_RE = re.compile(r"^\((.*)\)\s*x\s*(\d+)$", re.S)
 _COLOR_RE = re.compile(r"^\[([A-Za-z0-9]+)\]\s*(.*)$", re.S)
@@ -158,7 +174,16 @@ def parse(text: str) -> Pattern:
                 expected = len(rows) + (0 if chained else 1)
                 if first != expected:
                     raise ParseError(f"expected row {expected}, found {first}")
-                row = Row(kind, _parse_items(body, terms), stated)
+                short = None
+                if turn := _SHORT_RE.search(body):
+                    if kind is not RowKind.ROUND or turn[1].lower() != spec("sc").name(terms):
+                        raise ParseError("short rows use plain stitches in a round")
+                    if int(turn[2]) != int(turn[3]):
+                        raise ParseError("the forward pass must cover the entire return row")
+                    prefix = body[:turn.start()]
+                    short = ShortRows(Row(kind, _parse_items(prefix, terms)).produces(), int(turn[2]))
+                    body = prefix + body[turn.end():]
+                row = Row(kind, _parse_items(body, terms), stated, short=short)
                 rows.extend([row] * (last - first + 1))
             else:
                 raise ParseError("unrecognised line")

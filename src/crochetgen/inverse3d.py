@@ -133,12 +133,12 @@ def shape_error(target_surf, sim, guide=None, delta: float = 0.005):
     to the simulated positions: the mean distance both ways as a fraction of the model's length,
     plus the size error averaged over all directions. Everything is measured at the same points
     as the score itself, so the gradient points where the score goes down."""
-    from .compare3d import DIRECTIONS, ModelIndex, align, best_turn, kabsch, measure
+    from .compare3d import DIRECTIONS, ModelIndex, align, best_turn, guided_stitches, kabsch, measure
 
     index = ModelIndex.of(target_surf)
     X0, F = sim.positions, sim.triangles
     if guide is not None:
-        R, t = kabsch(X0[: len(guide)], guide)
+        R, t = kabsch(guided_stitches(sim, guide), guide)
         X, _ = align(index, X0 @ R.T + t, F)
     else:
         X = best_turn(index, X0, F)
@@ -304,7 +304,7 @@ def relax(target: GeoTarget, start, *, steps: int = 15, smooth: float = 2e-4):
     fractional, starting from a real pattern ``start`` (a GeoResult).
 
     The stitches stay as they are; each round's stitches get a width factor and all of them
-    one height factor. Every step simulates from the last shape at the same pressure (a few
+    one height factor. Every step reuses the last shape and the same filling or fixed pressure (a few
     milliseconds, as it hardly changes) and gets the exact downhill direction from the
     adjoint method, so a dozen steps settle all rounds at once, where changing whole counts one
     round at a time needs hundreds of simulations. Returns (log width factor per round, log
@@ -316,7 +316,8 @@ def relax(target: GeoTarget, start, *, steps: int = 15, smooth: float = 2e-4):
     n_r = len(g.rows)
     kinds0 = np.array([HEIGHT.get(st.kind, 1.0) for st in g.stitches])
     guide = np.vstack(p0.points)
-    pressure = sim0.aux["p"]
+    filling = sim0.aux.get("filling")
+    pressure = sim0.aux["p"] if filling is None else None
     # a round more or less off its neighbours' trend is noise, not shape
     D2 = np.diff(np.eye(n_r), 2, axis=0) if n_r > 2 else np.zeros((1, n_r))
     last = {"x": sim0.positions, "n": 0}
@@ -325,7 +326,8 @@ def relax(target: GeoTarget, start, *, steps: int = 15, smooth: float = 2e-4):
         u, v = z[:n_r], float(z[n_r])
         sim = simulate(start.pattern, target.gauge, pressure=pressure, x0=last["x"], round_scale=np.exp(u),
                        height=kinds0 * np.exp(v), compression=start.compression, closed=not target.open,
-                       rim=p0.points[-1] if target.open else None)
+                       rim=p0.points[-1] if target.open else None, filling=filling,
+                       material=sim0.aux.get("material"))
         last["x"], last["n"] = sim.positions, last["n"] + 1
         J, dJdx, _ = shape_error(target.surf, sim, guide)
         gu, gv = size_gradient(sim, rest_gradient(sim, dJdx), n_r)

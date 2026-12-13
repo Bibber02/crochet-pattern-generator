@@ -14,14 +14,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from . import live
 from .chart2d import Gauge
 from .checker import check, errors
-from .pattern import Pattern, Row
+from .pattern import Pattern
 from .profile3d import Profile
 from .rounds import pattern_from_counts
 from .simulate import SimResult, simulate
@@ -38,11 +38,12 @@ class Fit:
     # and width alone jump about when the piece turns a little, or when the model has no clear
     # longest side
     size_err: float | None = None
+    seam_err: float = 0.0  # gap and edge-size mismatch, relative to the piece's length
 
     @property
     def score(self) -> float:
         size = 0.5 * abs(self.height_err) + 0.5 * abs(self.width_err) if self.size_err is None else self.size_err
-        return self.shape_err_mean + (size if self.size_err is None else 0.1 * size)
+        return self.shape_err_mean + (size if self.size_err is None else 0.1 * size) + 0.3 * self.seam_err
 
 
 @dataclass
@@ -170,24 +171,26 @@ def make_amigurumi(profile: Profile, gauge: Gauge, *, name: str = "Amigurumi", t
         corr_v = np.clip(corr_v * upd, 0.5, 2.0)
         row_scale *= float(np.clip(simp.length / profile.length, 0.8, 1.25)) ** damp
     best.history = history
-    best.pattern = _with_notes(best.pattern, best.counts, closed)
+    best.pattern = _with_notes(best.pattern, best.counts, closed, firmness=best.sim.aux.get("firmness"))
     problems = errors(check(best.pattern))
     if problems:
         raise AssertionError(f"generated pattern failed its own check: {problems}")
     return best
 
 
-def _with_notes(pattern: Pattern, counts: list[int], closed: bool, sewn: bool = False) -> Pattern:
+def _with_notes(pattern: Pattern, counts: list[int], closed: bool, sewn: bool = False,
+                firmness: float | None = None) -> Pattern:
     rows = list(pattern.rows)
     peak = int(np.argmax(counts))
     # Stuff before the opening gets small: at the first decreasing round below ~60% of the widest.
     stuff_at = next((i for i in range(peak, len(counts)) if counts[i] <= 0.6 * counts[peak]), None)
+    how = "firmly" if firmness is None or firmness >= .06 else "lightly" if firmness < .04 else "evenly"
     if stuff_at is not None and closed and stuff_at > peak:
         r = rows[stuff_at]
-        rows[stuff_at] = Row(r.kind, r.items, r.stated_count, r.chain, "start stuffing firmly now, keep adding as you go")
+        rows[stuff_at] = replace(r, note=f"start stuffing {how} now, keep adding as you go")
     last = rows[-1]
-    rows[-1] = Row(last.kind, last.items, last.stated_count, last.chain,
-                   "fasten off, weave the tail through the front loops of the last round and pull closed"
-                   if closed else "fasten off and leave a long tail for sewing; stuff it through the open end"
-                   if sewn else "fasten off, the top stays open")
+    rows[-1] = replace(last, note="fasten off, weave the tail through the front loops of the last round and pull closed"
+                       if closed else "fasten off and leave a long tail for sewing; stuff it "
+                       + (f"{how} " if firmness is not None else "") + "through the open end"
+                       if sewn else "fasten off, the top stays open")
     return Pattern(rows, name=pattern.name, terms=pattern.terms, colors=pattern.colors)

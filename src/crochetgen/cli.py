@@ -102,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
                         "a minute or two, normal 1 to 6 minutes (longer for a big toy), thorough 3 to 4 times that")
     m.add_argument("--stitches", choices=["sc", "mixed"], default="sc",
                    help="3D model: mixed lets the optimizer use taller stitches (hdc, dc) where they help")
+    m.add_argument("--short-rows", action="store_true",
+                   help="try pairs of short rows for bends on plain 3D meshes (experimental)")
+    m.add_argument("--stuffing", choices=["light", "regular", "firm"],
+                   help="enable experimental nonlinear yarn and compressible filling at this firmness")
     m.add_argument("--pieces", choices=["auto", "split", "one"], default="auto",
                    help="3D model: auto = make a model with arms, legs or ears in separate pieces with "
                         "sewing instructions when it needs it, split = always cut off parts that stick out, "
@@ -125,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("calibrate", help="fit the simulator to measured test pieces")
     c.add_argument("--make-tests", type=Path, metavar="DIR", help="write the test pieces and a measurements file")
     c.add_argument("--measurements", type=Path, help="the filled-in measurements.json")
+    c.add_argument("--yarn-model", action="store_true", help="fit nonlinear model fill load and round height")
     c.add_argument("--gauge", default="18x20", help="your flat sc swatch, stitches x rows per 10 cm")
     c.add_argument("--out", type=Path, default=Path("calibration.json"))
 
@@ -224,7 +229,7 @@ def _calibrate(a) -> int:
         print("error: give --make-tests DIR or --measurements FILE", file=sys.stderr)
         return 2
     try:
-        cal = fit(a.measurements, log=lambda m: print(m, file=sys.stderr))
+        cal = fit(a.measurements, log=lambda m: print(m, file=sys.stderr), yarn_model=a.yarn_model)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -235,13 +240,19 @@ def _calibrate(a) -> int:
 
 def _ami(a) -> int:
     from .chart2d import Gauge
+    from .fabric3d import FIRMNESS, YarnModel
     from .make3d import make_3d
 
     strain, compression, gauge = 0.05, 0.5, Gauge.parse(a.gauge) if a.gauge else None
+    material = YarnModel() if a.stuffing else None
     if a.calibration:
         from .calibrate import Calibration
 
         cal = Calibration.load(a.calibration)
+        material = cal.material()
+        if a.stuffing and material is None:
+            print("error: --stuffing needs a calibration made with --yarn-model or no calibration.", file=sys.stderr)
+            return 2
         cal.apply()
         strain, compression = cal.target_strain, cal.compression
         gauge = gauge or cal.gauge_obj()
@@ -260,10 +271,11 @@ def _ami(a) -> int:
             setup = YarnSetup()  # recommend the yarn and hook, rather than assume a stitch size
         yarns3d = Yarn.parse_list(a.yarns.read_text(encoding="utf-8")) if a.yarns else None
         res = make_3d(yarn_setup=setup, stitch_size=a.stitch_size, shape=a.shape, profile=a.profile, mesh=a.mesh, width_cm=a.width_cm, height_cm=a.height_cm,
-                      gauge=gauge, terms=Terms(a.terms), name=a.name, target_strain=strain, compression=compression,
+                      gauge=gauge, terms=Terms(a.terms), name=a.name, compression=compression,
+                      target_strain=FIRMNESS.get(a.stuffing, strain), material=material,
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,
-                      pieces=a.pieces, colors=a.colors, yarns=yarns3d, out_dir=a.out,
+                      pieces=a.pieces, colors=a.colors, yarns=yarns3d, out_dir=a.out, short_rows=a.short_rows,
                       prepare=None if a.prepare == "off" else a.prepare)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
