@@ -157,6 +157,38 @@ def test_parts_are_open_and_sewn_onto_the_body(made):
     assert body.geo.sim.top is not None and legs.geo.sim.top is None
     assert f"sew its open edge ({legs.geo.counts[-1]} stitches) onto piece {body.letter}" in res.pattern_text
     assert "leave a long tail for sewing" in res.pattern_text
+    for pl in res.placements:
+        assert 2 <= len(pl.pins) <= 4 and pl.pins[0][0] == 1
+        assert f"Pin {pl.child} to {pl.parent}" in res.pattern_text
+        for edge, r, s in pl.pins:
+            assert 1 <= edge <= pl.edge
+            assert 1 <= pl.rounds[0] <= r <= pl.rounds[1] <= len(body.geo.counts)
+            assert 1 <= s <= body.geo.counts[r - 1]
+
+
+def test_search_scores_the_shift_when_the_first_copy_is_sewn_on(made):
+    from crochetgen.geodesic3d import GeoTarget, seam_error
+
+    res, _ = made
+    legs = next(r for r in res.pieces if r.label.startswith("leg"))
+    g = legs.geo
+    first = res.finished.pieces[legs.members[0]]
+    shift = np.linalg.norm(first.moved)
+    target = GeoTarget(g.target, g.seed, g.gauge)
+    size = ModelIndex.of(g.target).size
+    expected = seam_error(shift, g.counts[-1], target.end_length, g.gauge.stitch_w_cm)
+    assert g.target.onto is not None
+    assert g.fit.seam_err == pytest.approx(expected / size, abs=1e-8)
+    assert replace(g.fit, seam_err=0.1).score > replace(g.fit, seam_err=0).score
+
+
+def test_sewing_has_some_ease_but_rejects_a_large_gap_or_oversized_edge():
+    from crochetgen.geodesic3d import seam_error
+
+    assert seam_error(0.25, 21, 10, 0.5) == 0
+    assert seam_error(1.25, 20, 10, 0.5) == pytest.approx(1.0)
+    for n in (16, 24):
+        assert seam_error(0.0, n, 10, 0.5) == pytest.approx(1 / (2 * np.pi))
 
 
 def test_the_finished_toy(made, bear):
@@ -325,4 +357,4 @@ def test_no_more_stitches_at_the_end_than_a_flat_circle_has():
 
     c = np.array([5.2, 9.5, 13, 16.1, 19.4, 22.9, 26.6, 30.1, 30, 29.9, 26.3, 22.4, 18, 12.6])
     assert plausible([6, 12, 12, 18, 18, 24, 30, 30, 30, 30, 30, 18, 18, 12], c, 6, closed=True)[-3:] == [18, 12, 6]
-    assert plausible([6, 10, 13, 16, 19, 23, 27, 30, 30, 30, 26, 24, 20, 14], c, 1, closed=True)[-3:] == [19, 13, 7]
+    assert plausible([6, 10, 13, 16, 19, 23, 27, 30, 30, 30, 26, 24, 20, 14], c, 1, closed=True)[-3:] == [18, 12, 6]

@@ -72,6 +72,16 @@ The window has five steps on the left.
   switched off.
 - **Accuracy** (amigurumi): how long the app searches for the closest pattern. *Normal*
   takes 1 to 6 minutes, longer for a bigger toy. *Thorough* takes 3 to 4 times as long and is rarely visibly better.
+- **Simulation** defaults to *Classic*. Choose *Yarn model* for the experimental
+  pressure and fabric simulation. Start with *regular stuffing*. Choose *light*
+  for less filling or *firm* for a fuller shape. Make a gauge swatch first.
+  The report gives average and peak stretch in the spacing between stitches.
+  If the fabric starts to gap while stuffing, add less filling and check the shape
+  before sewing. These levels are estimates and depend on the yarn and filling.
+- **Try short rows for bends** lets the app add extra stitches on one side of
+  a part, for example along the outside of a curved tail. This experimental
+  option takes longer and can make the instructions more involved. It is
+  off by default. For a painted model, select *One colour* to use it.
 - **Prepare for crochet** (3D model files): models from the internet are made for screens
   and 3D printers, not yarn. They often come in loose or overlapping parts (paws floating
   just under the legs, a head pushed into a body) and have details far smaller than a

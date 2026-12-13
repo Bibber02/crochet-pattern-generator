@@ -203,11 +203,12 @@ class Distances:
 
 
 def to_mesh(P: np.ndarray, X: np.ndarray, F: np.ndarray, mid: np.ndarray | None = None,
-            k: int = 6) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            k: int = 6, tree: cKDTree | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(distance, closest point, triangle) on a small triangle mesh for each point."""
-    mid = X[F].mean(axis=1) if mid is None else mid
+    if tree is None:
+        tree = cKDTree(X[F].mean(axis=1) if mid is None else mid)
     k = min(k, len(F))
-    _, cand = cKDTree(mid).query(P, k=k)
+    _, cand = tree.query(P, k=k)
     cand = cand.reshape(len(P), k)
     f = F[cand.ravel()]
     q = _point_triangle(np.repeat(P, k, axis=0), X[f[:, 0]], X[f[:, 1]], X[f[:, 2]]).reshape(len(P), k, 3)
@@ -255,12 +256,20 @@ def surface_fit(target: Surface, sim, guide: np.ndarray | None = None) -> tuple[
     index = ModelIndex.of(target)
     X0, F = sim.positions, sim.triangles
     if guide is not None:
-        R, t = kabsch(X0[: len(guide)], guide)
+        R, t = kabsch(guided_stitches(sim, guide), guide)
         X, _ = align(index, X0 @ R.T + t, F)
     else:
         X = best_turn(index, X0, F)
     fit, D = measure(index, X, F)
     return fit, X, D.d_vert
+
+
+def guided_stitches(sim, guide):
+    """The target supplies one point per live stitch, excluding covered layers."""
+    graph = getattr(sim, "graph", None)
+    if graph is not None and graph.turns and len(guide) == sum(map(len, sim.rounds)):
+        return sim.positions[np.concatenate(sim.rounds)]
+    return sim.positions[:len(guide)]
 
 
 def best_turn(index: ModelIndex, X0: np.ndarray, F: np.ndarray, starts=None) -> np.ndarray:

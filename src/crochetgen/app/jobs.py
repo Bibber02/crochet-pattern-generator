@@ -78,6 +78,8 @@ class Settings3D:
     my_colors: list[tuple[str, str]] | None = None
     prepare: str = "off"  # model files: rebuild for crochet first ("none", "some", "strong") or "off"
     stitch_size: str = "medium"  # how fine the recommended stitches are: make3d.STITCH_SIZES
+    short_rows: bool = False
+    stuffing: str | None = None  # None selects the classic simulator
 
 
 @dataclass
@@ -191,6 +193,7 @@ def run_3d(s: Settings3D, folder: Path | None = None, log=None, jobs: int | None
 
 
 def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=None) -> Outcome:
+    from ..fabric3d import FIRMNESS, YarnModel
     from ..make3d import DEFAULT_AMI_GAUGE, make_3d
     from ..stitches import Terms
 
@@ -200,10 +203,12 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=
     gauge = _gauge(s.gauge, None if s.yarn is not None else DEFAULT_AMI_GAUGE)
     kw = dict(gauge=gauge, yarn_setup=s.yarn, terms=Terms(s.terms), hand=s.hand, effort=s.effort,
               log=lambda m: say(_friendly(m)), jobs=jobs, out_dir=folder, stitch_size=s.stitch_size)
+    if s.stuffing:
+        kw.update(material=YarnModel(), target_strain=FIRMNESS[s.stuffing])
     if s.model:
         prep = prepared if prepared is not None else (None if s.prepare == "off" else s.prepare)
         res = make_3d(mesh=s.model, height_cm=s.height_cm, colors=s.colors, yarns=_yarns(s.yarns_file, s.my_colors),
-                      name=Path(s.model).stem, prepare=prep, **kw)
+                      name=Path(s.model).stem, prepare=prep, short_rows=s.short_rows, **kw)
     else:
         res = make_3d(shape=s.shape, height_cm=s.height_cm, width_cm=s.width_cm,
                       name=next((k for k, v in SHAPES.items() if v == s.shape), s.shape), **kw)

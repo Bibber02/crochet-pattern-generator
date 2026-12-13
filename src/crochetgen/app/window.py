@@ -278,6 +278,19 @@ class MainWindow(QMainWindow):
         self.effort.addItems(list(jobs.EFFORTS))
         self.effort.setCurrentIndex(1)
         f.addRow("Accuracy", self.effort)
+        self.stuffing = QComboBox()
+        self.stuffing.addItem("Classic", None)
+        for level in ("light", "regular", "firm"):
+            self.stuffing.addItem(f"Yarn model • {level} stuffing", level)
+        self.stuffing.setToolTip("The experimental yarn model lets pressure change with volume. "
+                                 "Firmness is approximate. Test it with your own yarn and filling.")
+        f.addRow("Simulation", self.stuffing)
+        self.short_rows = QCheckBox("Try short rows for bends (experimental)")
+        self.short_rows.setToolTip("Tests extra pairs of turns and compares the sewn shapes. Takes longer. "
+                                   "For a file with colours, choose One colour below.")
+        self.short_rows.setEnabled(self.src_model.isChecked())
+        self.src_model.toggled.connect(self.short_rows.setEnabled)
+        f.addRow(self.short_rows)
         self.prepare3d = QComboBox()
         self.prepare3d.addItems(list(jobs.PREPARE))
         self.prepare3d.setToolTip("Before the pattern is made, the model is rebuilt the way it will be crocheted:\n"
@@ -490,6 +503,8 @@ class MainWindow(QMainWindow):
         s = jobs.Settings3D(model=self.model.text() if self.src_model.isChecked() else None,
                             shape=jobs.SHAPES[self.shape.currentText()], height_cm=self.height3d.value(),
                             gauge=gauge, effort=jobs.EFFORTS[self.effort.currentText()], colors=colors,
+                            short_rows=self.src_model.isChecked() and self.short_rows.isChecked(),
+                            stuffing=self.stuffing.currentData(),
                             terms=terms, hand=hand, yarn=self.yarn_setup(), my_colors=mine,
                             stitch_size=jobs.STITCH_SIZES[self.stitch_size.currentText()],
                             prepare=jobs.PREPARE[self.prepare3d.currentText()] if self.src_model.isChecked() else "off")
@@ -663,7 +678,8 @@ class MainWindow(QMainWindow):
         return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
                 "style2d": self.style2d, "smooth2d": self.smooth2d,
                 "height3d": self.height3d, "effort": self.effort, "stitch_size": self.stitch_size, "prepare3d": self.prepare3d, "terms": self.terms, "hand": self.hand,
-                "st": self.st, "rw": self.rw, "own_swatch": self.own_swatch, "colors3d": self.colors3d,
+                "short_rows": self.short_rows, "stuffing": self.stuffing, "st": self.st, "rw": self.rw,
+                "own_swatch": self.own_swatch, "colors3d": self.colors3d,
                 "yarn_weight": self.yarn_weight, "fibre": self.fibre, "strands": self.strands, "hook": self.hook,
                 "ball_g": self.ball_g, "ball_m": self.ball_m, "use_mine": self.use_mine}
 

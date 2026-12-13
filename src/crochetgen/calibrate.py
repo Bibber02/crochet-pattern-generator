@@ -20,6 +20,7 @@ import numpy as np
 
 from . import simulate as S
 from .chart2d import Gauge
+from .fabric3d import YarnModel
 from .rounds import pattern_from_counts
 from .text import write
 
@@ -39,6 +40,10 @@ class Calibration:
     bend: float = S.FABRIC["bend"]
     row_height_scale: float = 1.0  # real round height / height from the flat swatch
     fitted_error: float | None = None  # mean relative size error on the test pieces after fitting
+    yarn_load: float | None = None  # None in classic and older calibration files
+
+    def material(self) -> YarnModel | None:
+        return YarnModel(load=self.yarn_load) if self.yarn_load is not None else None
 
     def gauge_obj(self) -> Gauge:
         g = Gauge.parse(self.gauge)
@@ -98,12 +103,12 @@ def _measure_scan(path: str | Path) -> tuple[float, float]:
 def _sim_size(counts, cal: Calibration) -> tuple[float, float]:
     cal.apply()
     r = S.simulate(pattern_from_counts(counts), cal.gauge_obj(), target_strain=cal.target_strain,
-                   compression=cal.compression)
+                   compression=cal.compression, material=cal.material())
     rr, z = r.profile()
     return 2 * float(rr.max()), float(np.ptp(z))
 
 
-def fit(measurements: str | Path, *, log=None, max_evals: int = 120) -> Calibration:
+def fit(measurements: str | Path, *, log=None, max_evals: int = 120, yarn_model=False) -> Calibration:
     """Settings that make the simulated test pieces match the measured ones (least squares on
     relative width and height errors; Nelder-Mead, since each evaluation is three simulations)."""
     from scipy.optimize import minimize
@@ -122,10 +127,34 @@ def fit(measurements: str | Path, *, log=None, max_evals: int = 120) -> Calibrat
             w, h = float(v["width_cm"]), float(v["height_cm"])
         else:
             continue
+        if not (np.isfinite(w) and np.isfinite(h) and min(w, h) > 0):
+            raise ValueError(f"{name} needs positive finite dimensions")
         data.append((TEST_PIECES[name], w, h))
     if not data:
         raise ValueError("no measured pieces in the measurements file")
     gauge = m.get("gauge", "18x20")
+    if yarn_model:
+        # Width and height cannot identify a complete yarn stress-strain
+        # curve. Fit only the effective fill load and round height.
+        from scipy.optimize import least_squares
+
+        def residual(x):
+            cal = Calibration(gauge, yarn_load=float(x[0]), row_height_scale=float(x[1]))
+            errors = []
+            for counts, width, height in data:
+                w, h = _sim_size(counts, cal)
+                errors.extend([w / width - 1, h / height - 1])
+            say(f"  load {x[0]:.3f}, height factor {x[1]:.3f}, rms {100*np.sqrt(np.mean(np.square(errors))):.2f}%")
+            return errors
+
+        try:
+            res = least_squares(residual, [YarnModel().load, 1.], bounds=([.1, .7], [10., 1.4]),
+                                diff_step=.01, max_nfev=max_evals, xtol=1e-4)
+            return Calibration(gauge, yarn_load=float(res.x[0]), row_height_scale=float(res.x[1]),
+                               fitted_error=float(np.sqrt(np.mean(res.fun**2))))
+        finally:
+            S.FABRIC.clear()
+            S.FABRIC.update(saved)
     lo = np.array([0.0, 0.1, 0.0, 0.0, 0.7])
     hi = np.array([0.20, 1.0, 1.0, 0.3, 1.4])
 

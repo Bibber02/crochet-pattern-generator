@@ -55,6 +55,12 @@ def test_gather_3d_settings(win):
     (fn, s), problem = win.gather()
     assert problem is None and fn is jobs.run_3d
     assert s.model == "/x/bear.ply" and s.gauge == (22, 24) and s.colors is None
+    assert not s.short_rows
+    assert s.stuffing is None
+    win.stuffing.setCurrentIndex(win.stuffing.findData("regular"))
+    assert win.gather()[0][1].stuffing == "regular"
+    win.short_rows.setChecked(True)
+    assert win.gather()[0][1].short_rows
 
 
 def test_stitch_size_setting(win):

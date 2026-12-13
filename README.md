@@ -146,8 +146,26 @@ models this is within 5% of the best any method found on every model, and on ave
 two to three times closer than the milestone 5 rule. Details and numbers:
 [bench/README.md](bench/README.md).
 
-- `--effort quick|normal|thorough`: how hard to search. A cat in 9 pieces (about 900 stitches)
-  on 8 cores: quick 40 seconds, normal (default) 70 seconds, thorough 4 minutes (rarely visibly closer)
+After selecting the round counts, the generator also checks **where** to increase
+and decrease. It estimates the effect of moving a shaping stitch from the diagonal
+springs in the simulated fabric. It then tries those edits in the stuffed simulation.
+An edit has to improve the fit to be kept. This can put an increase and a decrease
+in the same round of a curved part, even where the count stays constant. See the
+[placement study and benchmark](bench/shaping.md).
+
+- `--effort quick|normal|thorough` controls how hard to search. The final placement
+  search can try another 12, 56 or 120 simulations per pattern respectively.
+- `--short-rows` enables an experimental search for pairs of turns on 3D meshes.
+  The desktop setting is **Try short rows for bends**. Each pair adds two
+  partial passes of single crochet on one side. The generator can also remove
+  a nearby full round and checks the fit of the sewn toy. For a painted file,
+  use `--colors 0` to work in one colour. See the [method and cat trial](bench/shortrows.md).
+- `--stuffing light|regular|firm` enables the experimental yarn model. The
+  desktop app offers the same choices under **Simulation**. Regular is a
+  starting point. The simulator lets pressure fall as a piece expands and
+  estimates how strongly the stitches stretch in each direction. With short
+  rows and normal or thorough effort, it also rechecks shaping after assembly.
+  See [mechanics and white cat measurements](bench/physics.md).
 - `--jobs N`: processor cores to use (default: all, up to 8)
 - `--stitches mixed`: rounds may mix sc with taller hdc and dc in runs of at least 3, where
   that brings the shape closer (default `sc`)
@@ -165,6 +183,12 @@ crochetgen calibrate --measurements tests_out/measurements.json --out calibratio
 crochetgen ami --mesh model.stl --height-cm 10 --calibration calibration.json --out piece/
 ```
 
+For the yarn model, add `--yarn-model` to the **measurements** command.
+That fit estimates an effective stuffing load and a correction to round height.
+Using its calibration file selects the yarn model automatically. The regular
+setting corresponds to how you stuffed the samples. A classic calibration
+still uses the classic simulator.
+
 ## Status: milestone 6 (models in several pieces)
 
 A model that branches (a teddy with arms, legs and ears; horns on a head) is now made the way a
@@ -177,16 +201,19 @@ ring at its tip, and sewn on.
   comes off before the head it sits on
 - The stump a part leaves is smoothed into the body, and the part is made that much longer: a
   crocheter sews a leg onto a smooth body. Each piece gets its own pattern and simulation
-- Matching parts (left and right arm) share one pattern: "make 2"
+- Matching parts (left and right arm) share one pattern. Front legs and back legs
+  get separate patterns so their joints can bend differently.
 - `finished.png` shows the finished toy next to the model: every piece simulated, stuffed and
   sewn on, with how far the whole toy is from the model
-- Sewing instructions name the round and stitch on the piece a part is sewn onto, the rounds
-  the join covers and how big it is. Parts are worked from the tip and left open at that end
+- Open parts are worked from the tip to the seam. The search accounts for how far
+  each part needs to move to touch its parent. Keep a marker at the beginning of
+  each round. The assembly instructions match up to four numbered edge stitches
+  to stitches on the parent so that you can pin the piece at the intended angle.
 - `assembly.png` shows the pieces on the model, one colour each; `pieces/` has each piece's
   pattern on its own (checkable with `crochetgen check`) and its comparison picture
-- Round counts now stay within 70% to 125% of the model's circumference at each round (within
-  20% for multiples of 6, which small pieces don't use): the simulator lets extra fabric bunch
-  up cheaply, and without this an optimizer could find ruffled patterns that score well
+- The planner aims for 70% to 125% of the measured circumference (within 20% for
+  multiples of six). For a closed piece it reserves enough rounds for the decreases
+  down to six stitches or fewer, even when the last distance lines are long ridges.
 - Parts too thin to crochet in rounds (under 6 stitches around, like a thin nose) are left out
   with a note; models with a hole through them (a ring, a handle) are refused with a reason
 
@@ -287,7 +314,7 @@ What was wrong with the 3D side, and what changed. Measurements are in
 - **The simulated shape was not settled.** With stitches as springs and nothing that resists
   bending, the same pattern could come out in clearly different shapes depending on where the
   simulation started. Crochet is nearly as thick as a stitch is wide, so it does resist bending:
-  the fabric now has bending and shear stiffness, and the same pattern gives the same shape
+  bending and shear stiffness now reduce this sensitivity. Local folds can still differ
 - **The solver was slow.** Projective-dynamics style preconditioned L-BFGS (Liu, Bouaziz and
   Kavan, [Quasi-Newton Methods for Real-time Simulation of Hyperelastic
   Materials](https://arxiv.org/abs/1604.07378)), point-to-plane alignment (Chen and Medioni
@@ -436,8 +463,10 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `geodesic3d.py` | Model to rounds along distance lines, stitch placement, 3D fit, search and refine |
 | `optimize3d.py` | Optimizers for the 3D search: CMA-ES (optionally with a learned stand-in), round-count search, restarts, hybrid, start points |
 | `inverse3d.py` | Gradient-guided search: exact count rounding, stitch heights, score gradients |
+| `shaping3d.py` | Move shaping stitches using the shear estimates and recheck the stuffed shape |
 | `parallel.py` | Runs independent candidates on several processor cores |
 | `calibrate.py` | Test pieces and fitting the fabric model to measured pieces |
+| `fabric3d.py` | Directional yarn response and compressible filling |
 | `pieces3d.py` | Splitting a branching model: tips, where each part ends, cutting and capping |
 | `assembly3d.py` | One pattern per piece, matching pieces, sewing instructions, assembly picture |
 | `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |

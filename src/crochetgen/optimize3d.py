@@ -225,6 +225,8 @@ def count_search(obj: Objective, start: GeoResult, *, budget: int = 60) -> None:
             else np.zeros(len(counts))
         for i in np.argsort(per)[::-1]:
             for delta in (d, -d):
+                if obj.sims - begin >= budget:
+                    break
                 trial = list(counts)
                 trial[i] += delta
                 if not _ok(trial, step):

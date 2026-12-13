@@ -137,6 +137,8 @@ v0.12 times at 10 cm are from when it did nothing else; busy, it took up to twic
 | teddy, v0.12 | 1177 | 8 | 98 s | 0.6 mm | 1.3 mm |
 | cat at 30 cm, v0.11 | 1056 | 9 | 465 s | 4.3 mm | 9.3 mm |
 | cat at 30 cm, v0.12 | 2461 | 9 | 222 s | 2.4 mm | 5.1 mm |
+| teddy, v0.12 (4 cores) | | 8 | 77 s | 0.7 mm | 1.6 mm |
+| teddy, v0.13 (4 cores) | | 8 | 70 s | 0.5 mm | 1.1 mm |
 
 What made the difference:
 
