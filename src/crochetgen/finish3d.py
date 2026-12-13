@@ -189,6 +189,23 @@ def sew_on(X: np.ndarray, rounds: list[np.ndarray], onto: tuple[np.ndarray, np.n
     return X, moved
 
 
+def reseat(X: np.ndarray, edge: np.ndarray, up: "Placed", up_model: np.ndarray,
+           point: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Move a part so the middle of its open edge (``edge``: its last round) comes to ``point``, a
+    place on the piece it is sewn onto given in that piece's own frame (``up_model``: its simulated
+    points lined up with the model), and turn it with the surface there, so it keeps its angle to
+    it. Returns the moved points and the shift of the edge's middle."""
+    k = int(np.argmin(np.linalg.norm(up_model - np.asarray(point, float), axis=1)))
+    target = up.V[k]
+    c = X[edge].mean(axis=0)
+    n_up = vertex_normals(up.V, up.F)
+    tree = cKDTree(up.V)
+    n_old = n_up[tree.query(c)[1]]
+    n_new = n_up[k]
+    R = _turn_onto(n_old, n_new)
+    return (X - c) @ R.T + target, target - c
+
+
 def yarn_colours(sim, rgb_rounds) -> np.ndarray:
     """Each vertex's yarn colour, from the colours of the stitches in each round."""
     out = np.tile(np.array(PLAIN, float), (len(sim.positions), 1))
@@ -237,9 +254,11 @@ def finish_one(model: Surface, geo, rgb_rounds=None, label: str = "") -> Finishe
     return Finished((model.V, model.F), [piece], float(model.extents()[0]), mean, most, rgb_rounds is not None)
 
 
-def sew_together(split, results, painted=None) -> list[Placed]:
+def sew_together(split, results, painted=None, at: dict | None = None) -> list[Placed]:
     """Every piece of ``results`` (``assembly3d.PieceResult``), as many times as it is made, in its
-    place: lined up with its own part of the model, then moved until it touches what it is sewn onto."""
+    place: lined up with its own part of the model, then moved until it touches what it is sewn onto.
+    ``at``: piece (index into the split) -> a point on its parent piece, in the parent's own place
+    on the model, where the middle of its open edge should be sewn instead (see ``reseat``)."""
     of = {i: r for r in results for i in r.members}
     join_of = {j.child: j for j in split.joins}
     size = max(float(np.ptp(np.vstack([p.surf.V for p in split.pieces]), axis=0).max()), 1e-9)
@@ -260,6 +279,9 @@ def sew_together(split, results, painted=None) -> list[Placed]:
         if j is not None and j.parent in of and j.parent not in waiting:
             up = place(j.parent, waiting + (i,))
             X, moved = X + up.moved, up.moved  # what it is sewn onto may have moved itself
+            if at is not None and i in at:
+                X, shift = reseat(X, rs[-1], up, of[j.parent].geo.aligned, at[i])
+                moved = moved + shift
             if p.surf.opening is not None:
                 X, more = sew_on(X, rs, (up.V, up.F))
                 moved = moved + more
@@ -275,8 +297,9 @@ def sew_together(split, results, painted=None) -> list[Placed]:
     return [place(i) for i in range(len(split.pieces))]
 
 
-def put_together(model: Surface, split, results, painted=None) -> Finished:
-    """The finished toy. ``model``: the whole model, ``split``: the pieces it was cut into."""
-    pieces = sew_together(split, results, painted)
+def put_together(model: Surface, split, results, painted=None, at: dict | None = None) -> Finished:
+    """The finished toy. ``model``: the whole model, ``split``: the pieces it was cut into.
+    ``at``: where some parts are sewn on instead, see ``sew_together``."""
+    pieces = sew_together(split, results, painted, at)
     mean, most = _accuracy(model, pieces)
     return Finished((model.V, model.F), pieces, float(model.extents()[0]), mean, most, painted is not None)

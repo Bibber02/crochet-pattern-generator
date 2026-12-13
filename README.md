@@ -389,6 +389,25 @@ load, so no 3D program is needed first (`crochetgen/repair3d.py`):
   the shape there is a guess: the report and the app warn that the pattern may not match
   the model there. A model that encloses no space at all (a flat sheet) is refused
 
+## Refining a pattern with an AI assistant (MCP)
+
+Small judgement calls often matter more than another millimetre of fit: an ear that should stay
+pointed although the smoothed model is round, a muzzle, where the eyes go, an ear left unstuffed.
+`crochetgen-mcp` is an [MCP](https://modelcontextprotocol.io) server that lets an assistant such
+as Claude make the pattern with the generator and then refine it: it looks at pictures of the
+model and the simulated toy, reads each round (stitch count, how wide the model and the piece are
+there, how far the round sits out or in, which way it faces), and changes rounds, stitch counts,
+stuffing, marks and where parts are sewn. Every change is simulated and scored again and can be
+undone; the generator stays the base.
+
+```
+pip install -e ".[mcp]"
+claude mcp add crochetgen -- crochetgen-mcp     # Claude Code; Claude Desktop: see docs/mcp.md
+```
+
+Tools, setup for Claude Desktop, and what the changes do: [docs/mcp.md](docs/mcp.md). The same
+session works from Python without MCP (`crochetgen.studio.Studio`).
+
 ## Getting the app
 
 - **Easiest**: the repository's **Releases** page has *Crochet-Pattern-Maker-Setup.exe*
@@ -471,8 +490,11 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `assembly3d.py` | One pattern per piece, matching pieces, sewing instructions, assembly picture |
 | `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
+| `finish3d.py` | The finished toy: simulated pieces moved to where the sewing instructions put them |
 | `yarn.py` | Yarn thickness, fibre, strands and hook to stitch size, gap warnings, yarn amounts |
 | `palette.py` | Ideal colours for a piece and which yarn to add to your own |
+| `studio.py` | A design session: a generated pattern refined by hand, every change simulated, scored and undoable |
+| `mcp_server.py` | `crochetgen-mcp`: the design session as MCP tools for an AI assistant |
 | `cli.py` | `crochetgen` command |
 | `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
 | `app/window.py` | The app window |
