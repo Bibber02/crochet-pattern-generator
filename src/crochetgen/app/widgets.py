@@ -141,7 +141,7 @@ class ChoiceCard(QRadioButton):
         hover = self.underMouse()
         p.setPen(QPen(QColor(t.accent if on else (t.muted if hover else t.border_strong)), 2 if on else 1))
         p.setBrush(QColor(t.accent_soft if on else t.surface))
-        p.drawRoundedRect(r, 12, 12)
+        p.drawRoundedRect(r, 6, 6)
         # the little drawing
         box = QRectF(r.left() + 14, r.top() + 12, 28, 28)
         accent = QColor(t.accent)

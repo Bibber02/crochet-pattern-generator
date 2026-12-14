@@ -32,14 +32,19 @@ class Theme:
     accent_text: str
     accent_soft: str  # behind selected things
     danger: str
+    mark: str  # the mustard thread: step numbers, small highlights
+    mark_text: str
 
 
-LIGHT = Theme(dark=False, window="#f5f2ee", surface="#ffffff", sunken="#faf8f6", border="#e4ddd5",
-              border_strong="#cfc6bc", text="#2b2622", muted="#776d65", accent="#b23a62",
-              accent_hover="#9a2f53", accent_text="#ffffff", accent_soft="#f8e5ec", danger="#b4432f")
-DARK = Theme(dark=True, window="#1b1918", surface="#252221", sunken="#2c2827", border="#3a3532",
-             border_strong="#4d4743", text="#efe9e4", muted="#a59c95", accent="#e0809e",
-             accent_hover="#ea98b1", accent_text="#2a1219", accent_soft="#47303a", danger="#ec8a75")
+# "Craft shop": crisp paper white, deep teal like a good cotton yarn, and a mustard thread
+LIGHT = Theme(dark=False, window="#eef2f1", surface="#ffffff", sunken="#f6f8f7", border="#d6dedb",
+              border_strong="#aebbb7", text="#1d2928", muted="#5b6b68", accent="#0f6b66",
+              accent_hover="#0a5551", accent_text="#ffffff", accent_soft="#dff0ed", danger="#b3412e",
+              mark="#e2a826", mark_text="#2a2005")
+DARK = Theme(dark=True, window="#121918", surface="#1a2322", sunken="#202b2a", border="#2e3b3a",
+             border_strong="#465755", text="#e4ecea", muted="#9aaeaa", accent="#4fb3a9",
+             accent_hover="#6cc7bd", accent_text="#0a1d1b", accent_soft="#1d3a37", danger="#ec8a75",
+             mark="#e8b84a", mark_text="#2a2005")
 
 current: Theme = LIGHT
 _icon_dir: Path | None = None
@@ -99,6 +104,15 @@ def ui_font() -> QFont:
     return f
 
 
+def serif_family() -> str:
+    """A book-like serif for titles, as in a printed pattern booklet."""
+    families = set(QFontDatabase.families())
+    for name in ("Georgia", "Cambria", "Charter", "Iowan Old Style", "Palatino", "Noto Serif", "DejaVu Serif"):
+        if name in families:
+            return f'"{name}"'
+    return "serif"
+
+
 def mono_font() -> QFont:
     families = set(QFontDatabase.families())
     for name in ("Cascadia Mono", "Consolas", "SF Mono", "Menlo", "JetBrains Mono", "DejaVu Sans Mono"):
@@ -129,6 +143,7 @@ def palette(t: Theme) -> QPalette:
 
 def stylesheet(t: Theme) -> str:
     i = _icons(t)
+    SERIF = serif_family()
     return f"""
 QWidget {{ color: {t.text}; }}
 QMainWindow, QDialog, QMessageBox {{ background: {t.window}; }}
@@ -137,23 +152,23 @@ QToolTip {{ background: {t.text}; color: {t.surface}; border: none; padding: 6px
 /* ---- the side with the settings ---- */
 #sidebar {{ background: {t.surface}; border-right: 1px solid {t.border}; }}
 #sidebar QScrollArea, #sidebarInner {{ background: transparent; border: none; }}
-#appTitle {{ font-size: 17pt; font-weight: 700; }}
+#appTitle {{ font-family: {SERIF}; font-size: 19pt; font-weight: 700; }}
 #appSubtitle, QLabel[hint="true"] {{ color: {t.muted}; }}
 #actionBar {{ background: {t.surface}; border-top: 1px solid {t.border}; }}
 #status {{ color: {t.muted}; }}
 
 /* ---- cards with a numbered step ---- */
-#card {{ background: {t.surface}; border: 1px solid {t.border}; border-radius: 12px; }}
+#card {{ background: {t.surface}; border: 1.5px dashed {t.border_strong}; border-radius: 6px; }}
 #sidebar #card {{ background: {t.sunken}; }}
 #cardHeader {{ background: transparent; border: none; text-align: left; padding: 0; }}
-#stepNumber {{ background: {t.accent_soft}; color: {t.accent}; border-radius: 11px; font-weight: 700; }}
-#cardTitle {{ font-size: 11pt; font-weight: 600; }}
+#stepNumber {{ background: {t.mark}; color: {t.mark_text}; border-radius: 6px; font-weight: 700; }}
+#cardTitle {{ font-family: {SERIF}; font-size: 12pt; font-weight: 700; }}
 #cardSummary {{ color: {t.muted}; }}
 #chevron {{ color: {t.muted}; }}
 
 /* ---- buttons ---- */
 QPushButton, QToolButton {{
-    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 8px;
+    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 5px;
     padding: 6px 14px; min-height: 20px;
 }}
 QPushButton:hover, QToolButton:hover {{ background: {t.sunken}; border-color: {t.muted}; }}
@@ -166,7 +181,7 @@ QPushButton[primary="true"] {{
 }}
 QPushButton[primary="true"]:hover {{ background: {t.accent_hover}; border-color: {t.accent_hover}; }}
 QPushButton[primary="true"]:disabled {{ background: {t.border}; border-color: {t.border}; color: {t.muted}; }}
-QPushButton[big="true"] {{ font-size: 12pt; padding: 10px 18px; border-radius: 10px; }}
+QPushButton[big="true"] {{ font-size: 12pt; padding: 10px 18px; border-radius: 6px; }}
 QPushButton[flat="true"] {{ background: transparent; border: none; color: {t.accent}; padding: 4px 6px; }}
 QPushButton[flat="true"]:hover {{ text-decoration: underline; }}
 QPushButton[danger="true"] {{ color: {t.danger}; border-color: {t.danger}; }}
@@ -174,7 +189,7 @@ QPushButton[danger="true"]:hover {{ background: {t.sunken}; }}
 
 /* ---- inputs ---- */
 QLineEdit, QComboBox, QAbstractSpinBox {{
-    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 7px;
+    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 5px;
     padding: 5px 8px; min-height: 20px; selection-background-color: {t.accent}; selection-color: {t.accent_text};
 }}
 QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover {{ border-color: {t.muted}; }}
@@ -188,7 +203,7 @@ QComboBox::drop-down {{ border: none; width: 26px; subcontrol-origin: padding; s
 QComboBox::down-arrow {{ image: url({i["down"]}); width: 12px; height: 12px; }}
 QComboBox::down-arrow:disabled {{ image: url({i["down_off"]}); }}
 QComboBox QAbstractItemView {{
-    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 8px; padding: 4px;
+    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 5px; padding: 4px;
     outline: none; selection-background-color: {t.accent_soft}; selection-color: {t.text};
 }}
 QComboBox QAbstractItemView::item {{ min-height: 26px; padding: 0 8px; border-radius: 5px; }}
@@ -217,7 +232,7 @@ QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {
 QCheckBox:disabled, QRadioButton:disabled {{ color: {t.border_strong}; }}
 
 QListWidget {{
-    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 8px; padding: 4px; outline: none;
+    background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 5px; padding: 4px; outline: none;
 }}
 QListWidget::item {{ padding: 4px 6px; border-radius: 5px; }}
 QListWidget::item:selected {{ background: {t.accent_soft}; color: {t.text}; }}
@@ -235,9 +250,9 @@ QSlider::handle:horizontal {{
 
 /* ---- the side with the result ---- */
 #results {{ background: {t.window}; }}
-#resultsTitle {{ font-size: 15pt; font-weight: 700; }}
+#resultsTitle {{ font-family: {SERIF}; font-size: 17pt; font-weight: 700; }}
 QTabBar QToolButton {{ background: {t.window}; border: 1px solid {t.border}; border-radius: 6px; padding: 2px; }}
-QTabWidget::pane {{ border: 1px solid {t.border}; border-radius: 12px; background: {t.surface}; top: -1px; }}
+QTabWidget::pane {{ border: 1px solid {t.border}; border-radius: 6px; background: {t.surface}; top: -1px; }}
 QTabWidget::tab-bar {{ left: 4px; }}
 QTabBar {{ qproperty-drawBase: 0; background: transparent; }}
 QTabBar::tab {{
@@ -245,22 +260,22 @@ QTabBar::tab {{
     border: none; border-bottom: 2px solid transparent; font-weight: 500;
 }}
 QTabBar::tab:hover {{ color: {t.text}; }}
-QTabBar::tab:selected {{ color: {t.text}; border-bottom: 2px solid {t.accent}; font-weight: 600; }}
+QTabBar::tab:selected {{ color: {t.text}; border-bottom: 3px solid {t.mark}; font-weight: 600; }}
 QPlainTextEdit, QTextEdit {{
-    background: {t.surface}; border: none; border-radius: 12px; padding: 14px 18px;
+    background: {t.surface}; border: none; border-radius: 6px; padding: 14px 18px;
     selection-background-color: {t.accent}; selection-color: {t.accent_text};
 }}
 #pictures {{ background: {t.surface}; }}
 #pictureCaption {{ font-weight: 600; font-size: 11pt; padding-top: 8px; }}
-#emptyState {{ background: {t.surface}; border: 1px dashed {t.border_strong}; border-radius: 16px; }}
-#emptyTitle {{ font-size: 16pt; font-weight: 700; }}
-#emptyStep {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: 10px; }}
-#emptyStepNumber {{ color: {t.accent}; font-weight: 700; font-size: 14pt; }}
+#emptyState {{ background: {t.surface}; border: 1.5px dashed {t.border_strong}; border-radius: 6px; }}
+#emptyTitle {{ font-family: {SERIF}; font-size: 19pt; font-weight: 700; }}
+#emptyStep {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: 6px; }}
+#emptyStepNumber {{ color: {t.accent}; font-family: {SERIF}; font-weight: 700; font-size: 14pt; }}
 #panelIntro {{ color: {t.muted}; padding: 2px 2px 6px 2px; }}
-#panelInfo {{ color: {t.text}; background: {t.sunken}; border: 1px solid {t.border}; border-radius: 8px; padding: 8px 10px; }}
-#toolbar {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: 10px; }}
+#panelInfo {{ color: {t.text}; background: {t.sunken}; border: 1px solid {t.border}; border-radius: 5px; padding: 8px 10px; }}
+#toolbar {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: 6px; }}
 QScrollArea {{ border: none; background: transparent; }}
-QScrollArea#chartScroll {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: 10px; }}
+QScrollArea#chartScroll {{ background: {t.sunken}; border: 1px solid {t.border}; border-radius: 6px; }}
 
 /* segmented choices: buttons that sit together as one control */
 QRadioButton[segment="true"] {{
@@ -273,9 +288,9 @@ QRadioButton[segment="true"]:disabled {{ color: {t.border_strong}; border-color:
 QPushButton[segment="true"], QToolButton[segment="true"], QRadioButton[segment="true"] {{ border-radius: 0; }}
 QPushButton[segment="true"], QToolButton[segment="true"] {{ padding: 6px 12px; }}
 QPushButton[segment="true"][pos="first"], QToolButton[segment="true"][pos="first"], QRadioButton[segment="true"][pos="first"] {{
-    border-top-left-radius: 8px; border-bottom-left-radius: 8px; }}
+    border-top-left-radius: 5px; border-bottom-left-radius: 5px; }}
 QPushButton[segment="true"][pos="last"], QToolButton[segment="true"][pos="last"], QRadioButton[segment="true"][pos="last"] {{
-    border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}
+    border-top-right-radius: 5px; border-bottom-right-radius: 5px; }}
 
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
@@ -284,7 +299,7 @@ QScrollBar::handle:hover {{ background: {t.muted}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
-QMenu {{ background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 8px; padding: 4px; }}
+QMenu {{ background: {t.surface}; border: 1px solid {t.border_strong}; border-radius: 5px; padding: 4px; }}
 QMenu::item {{ padding: 6px 16px; border-radius: 5px; }}
 QMenu::item:selected {{ background: {t.accent_soft}; }}
 """
