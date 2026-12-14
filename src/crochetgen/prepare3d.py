@@ -58,6 +58,7 @@ class Prepared:
     notes: list[str] = field(default_factory=list)
     rot: np.ndarray = field(default_factory=lambda: np.eye(3))  # file axes -> z up (applied first)
     split: object = None  # pieces3d.Split, once ``find_pieces`` has run
+    mirror: tuple[int, float] | None = None  # the model is symmetric across the plane axis = value (cm)
     advice: list[str] = field(default_factory=list)  # about the stitch size, for the person to read
 
     def to_file(self, p: np.ndarray) -> np.ndarray:
@@ -200,6 +201,55 @@ def voxelize(V: np.ndarray, F: np.ndarray, pitch: float, *, gap: float) -> Grid:
     return Grid(inside, lo, pitch)
 
 
+SYMMETRIC = 0.94  # share of the model that must match its mirror image for it to count as symmetric
+
+
+def mirror_overlap(inside: np.ndarray, axis: int) -> tuple[float, float]:
+    """How much of the shape matches its mirror image across the plane through its centre at
+    right angles to ``axis`` (intersection over union), and where that plane is (in cubes, a
+    whole or half number, so the mirror image lands on whole cubes)."""
+    idx = np.nonzero(inside)[axis]
+    if len(idx) == 0:
+        return 0.0, 0.0
+    centre = round(2 * idx.mean()) / 2
+    flipped = _mirror(inside, axis, centre)
+    union = np.logical_or(inside, flipped).sum()
+    return float(np.logical_and(inside, flipped).sum() / max(union, 1)), centre
+
+
+def _mirror(a: np.ndarray, axis: int, centre: float) -> np.ndarray:
+    """``a`` mirrored across the plane at ``centre`` (cubes) along ``axis``; what falls outside is 0."""
+    n = a.shape[axis]
+    src = np.round(2 * centre - np.arange(n)).astype(int)
+    ok = (src >= 0) & (src < n)
+    out = np.zeros_like(a)
+    take = [slice(None)] * a.ndim
+    put = [slice(None)] * a.ndim
+    take[axis], put[axis] = src[ok], np.flatnonzero(ok)
+    out[tuple(put)] = a[tuple(take)]
+    return out
+
+
+def symmetrize(grid: Grid, threshold: float = SYMMETRIC) -> tuple[Grid, int | None, float]:
+    """A model that is nearly the same on both sides (most toys are, left to right) made exactly so.
+    The parts are found and cut on each side on their own, so a small difference in the model's
+    mesh gives a left arm and a right arm that are cut differently and get different patterns;
+    made exactly symmetric, they come out alike. Only the file's x and y axes are tried (z is up).
+    Returns the grid, the axis mirrored across (None when the model is not symmetric) and where
+    the mirror plane is along it (cm)."""
+    best, axis, centre = 0.0, None, 0.0
+    for a in (0, 1):
+        iou, c = mirror_overlap(grid.inside, a)
+        if iou > best:
+            best, axis, centre = iou, a, c
+    if axis is None or best < threshold:
+        return grid, None, 0.0
+    # the average of the shape and its mirror image, by signed distance to the surface
+    d = _edt(grid.inside, grid.pitch) - _edt(~grid.inside, grid.pitch)
+    inside = (d + _mirror(d, axis, centre)) > 0
+    return Grid(inside, grid.origin, grid.pitch), axis, float(grid.origin[axis] + (centre + 0.5) * grid.pitch)
+
+
 def keep_largest(grid: Grid) -> tuple[Grid, float]:
     """The largest connected part, and the share of the volume left out."""
     lab, n = ndi.label(grid.inside)
@@ -334,6 +384,10 @@ def prepare(path: str | Path, gauge: Gauge, *, height_cm: float | None = None, w
     say("rebuilding the model for crochet")
     grid = voxelize(V, F0, pitch, gap=max(pitch, 0.15 * sw))  # parts a hair apart in the file
     grid, lost = keep_largest(grid)
+    grid, mirror, plane = symmetrize(grid)
+    if mirror is not None:
+        notes.append(f"the model is the same on both sides ({'xyz'[mirror]} mirrored): it was made exactly so, "
+                     "so the left and right parts come out alike")
     if lost > 0.02:
         notes.append(f"parts of the model that do not touch the rest were left out (about {100 * lost:.0f}% "
                      "of it): join them in a 3D tool, or make them separately")
@@ -354,7 +408,7 @@ def prepare(path: str | Path, gauge: Gauge, *, height_cm: float | None = None, w
     if paint is not None:
         paint.V = (paint.V - c) * scale
     surf = Surface(Vn, Fn, list(notes), paint=paint)
-    return Prepared(surf, (c, scale), (V, F0), grid, notes, rot)
+    return Prepared(surf, (c, scale), (V, F0), grid, notes, rot, mirror=None if mirror is None else (mirror, plane))
 
 
 def find_pieces(P: Prepared, gauge: Gauge, *, log=None):
@@ -373,7 +427,102 @@ def find_pieces(P: Prepared, gauge: Gauge, *, log=None):
             P.split = Split([Piece(P.surf, None, label="body")], [])
             return P.split
     P.split = split_model(P.surf, gauge, log=log, limbs=[(P.surf.V[l.tip], l.level, l.sure) for l in limbs])
+    if P.mirror is not None:
+        from .pieces3d import mirror_pairs
+
+        mirror_pairs(P.split, *P.mirror, gauge, log=log)
+    whole_body(P.split, P.grid, gauge, log=log)
     return P.split
+
+
+# ------------------------------------------------------------------ the body without its parts
+
+def whole_body(split, grid: Grid | None, gauge: Gauge, *, log=None, ratio: float = 0.55) -> bool:
+    """Make the main piece the whole body the parts were stuck on, not what is left after cutting.
+
+    A part is cut off where its rounds start to widen into the body, a few millimetres out from
+    the body itself, so the cut leaves a stump; and where a part rests against the body, a scoop of
+    the body goes with it. Smoothing over the hole softens a stump but cannot take it away, and a
+    body with four of them comes out a potato. So the body is rebuilt in the model's volume: what
+    is left when everything a ball as thick as ``ratio`` times the body takes away is put back,
+    except around the parts that were cut off, where the body's own rounded shape is kept. Each
+    part is then sewn on where it meets that body (``assembly3d`` makes it long enough to reach).
+
+    ``grid``: the model drawn in small cubes (``prepare``); without one the model is drawn here.
+    Returns whether the body was rebuilt (it is not when nothing was cut off it, or when the new
+    body would differ from the old one away from the parts)."""
+    from .mesh3d import closest_points, surface_distance
+    from .pieces3d import Piece
+
+    say = log or (lambda *_: None)
+    main = next((i for i, p in enumerate(split.pieces) if p.tip is None), None)
+    if main is None:
+        return False
+    cut = [j for j in split.joins if j.parent == main]
+    if not cut:
+        return False
+    body = split.pieces[main].surf
+    w = gauge.stitch_w_cm
+    if grid is None:
+        allV = np.vstack([p.surf.V for p in split.pieces])
+        size = float(np.ptp(allV, axis=0).max())
+        pitch = max(size / 200, min(0.1, w / 6))
+        whole = np.vstack([p.surf.V for p in split.pieces])
+        faces, off = [], 0
+        for p in split.pieces:
+            faces.append(p.surf.F + off)
+            off += len(p.surf.V)
+        grid = keep_largest(voxelize(whole, np.vstack(faces), pitch, gap=pitch))[0]
+    d_in = _edt(grid.inside, grid.pitch)
+    r = ratio * float(d_in.max())
+    core = (_edt(~(d_in >= r), grid.pitch) <= r) & grid.inside
+    away = _edt(~core, grid.pitch)
+    out = grid.inside & ~core & (away > 0.3 * r)
+    lab, n = ndi.label(out)
+    if n == 0:
+        return False
+    # the sticking-out parts that were cut off the body: those its parts' points lie in
+    taken = np.zeros(n + 1, dtype=bool)
+    for j in cut:
+        child = split.pieces[j.child].surf
+        keep = np.ones(len(child.V), dtype=bool)
+        keep[split.pieces[j.child].cap] = False
+        idx = grid.index(child.V[keep] - _vertex_normals(child)[keep] * grid.pitch)
+        hits = np.bincount(lab[idx[:, 0], idx[:, 1], idx[:, 2]], minlength=n + 1)
+        hits[0] = 0
+        if hits.max() >= 10:
+            taken[int(hits.argmax())] = True
+    if not taken.any():
+        return False
+    near = _edt(~taken[lab], grid.pitch) <= 0.3 * r + grid.pitch
+    inside = core | (grid.inside & ~near)
+    lab2, n2 = ndi.label(inside)
+    if n2 > 1:
+        inside = lab2 == (np.bincount(lab2.ravel())[1:].argmax() + 1)
+    detail = min(0.25, gauge.stitch_h_cm / 2)
+    try:
+        V, F = rebuild(Grid(inside, grid.origin, grid.pitch), blur_cm=0.5 * grid.pitch,
+                       mesh_pitch=max(grid.pitch, 0.8 * detail))
+        V, F = _clean(V, F)
+    except Exception:
+        return False
+    if _euler(F) != 2:
+        return False
+    new = Surface(V, F, list(body.warnings), paint=body.paint)
+    # away from the parts the body must stay as it was
+    centres = np.array([j.loop.mean(axis=0) for j in cut])
+    reach = np.array([2.5 * np.linalg.norm(j.loop - j.loop.mean(axis=0), axis=1).mean() + r for j in cut])
+    far = (np.linalg.norm(body.V[:, None] - centres[None], axis=2) > reach[None]).all(axis=1)
+    if far.sum() >= 0.05 * len(body.V):
+        if float(surface_distance(body.V[far], new).mean()) > 0.5 * w:
+            return False
+    elif not 0.8 <= abs(new.volume) / max(abs(body.volume), 1e-9) <= 1.3:
+        return False  # (parts all over it: at least keep its size)
+    split.pieces[main] = Piece(new, None, label=split.pieces[main].label)
+    for j in cut:
+        j.loop = closest_points(j.loop, new)[1]
+    say(f"rebuilt the body as one whole shape under the {len(cut)} part(s) sewn onto it")
+    return True
 
 
 # ------------------------------------------------------------------ how fine the stitches must be
