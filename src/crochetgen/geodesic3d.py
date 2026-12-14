@@ -458,6 +458,17 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
     sim = simulate(pattern, target.gauge, closed=not target.open, target_strain=target_strain,
                    compression=compression, init=(p.points, start_points(target, p), target.end),
                    rim=p.points[-1] if target.open else None)
+    spread = np.ptp(sim.positions, axis=0).max() if len(sim.positions) else 0.0
+    if not np.isfinite(sim.positions).all() or not spread < 20 * ModelIndex.of(target.surf).size:
+        # the simulation blew up (a search can propose rest lengths the fabric cannot take): a
+        # result no search keeps, rather than an error that stops the whole toy
+        sim.positions = np.nan_to_num(sim.positions, posinf=0.0, neginf=0.0)
+        sim.positions[np.abs(sim.positions) > 1e6] = 0.0
+        sim.converged = False
+        fit = Fit(1.0, 1.0, 1.0, 1.0, size_err=1.0)
+        X, vd = sim.positions, np.zeros(len(sim.positions))
+        return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
+                         p.levels, target.phi, plan=p, compression=compression)
     fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
     if target.open and target.surf.onto is not None:
         from .finish3d import seam_shift
