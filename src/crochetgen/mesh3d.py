@@ -183,6 +183,25 @@ class Surface:
             phi = -phi
         return phi - phi.min()
 
+    def harmonic(self, sources, sinks) -> np.ndarray:
+        """The smooth function that is 0 at ``sources`` and 1 at ``sinks`` and as even as it can be
+        in between (it solves Laplace's equation). Its lines run square to a tube, round a bend
+        too, where distance lines from a point at one end of the tube run slanted."""
+        K, _ = self._operators()
+        n = len(self.V)
+        fixed = np.zeros(n, dtype=bool)
+        fixed[np.atleast_1d(sources)] = True
+        fixed[np.atleast_1d(sinks)] = True
+        val = np.zeros(n)
+        val[np.atleast_1d(sinks)] = 1.0
+        free = ~fixed
+        u = val.copy()
+        if free.any():
+            K = K.tocsr()
+            A = K[free][:, free].tocsc()
+            u[free] = factorized(A)(-(K[free][:, fixed] @ val[fixed]))
+        return np.clip(u, 0.0, 1.0)
+
     # ------------------------------------------------------------ distance lines
     def level_loops(self, phi: np.ndarray, level: float) -> list[np.ndarray]:
         """Closed curves where ``phi == level``, each as an (k, 3) array of points, all

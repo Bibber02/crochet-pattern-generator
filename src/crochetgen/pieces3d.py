@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import scipy.sparse as sp
 
-from .geodesic3d import GeoTarget, seed_candidates
+from .geodesic3d import GeoTarget, seed_candidates, square_rounds
 from .chart2d import Gauge
 from .mesh3d import Surface, loop_length
 
@@ -62,6 +62,7 @@ class Split:
 # reaches 1.6 to 2.7 times its radius by this measure (more the deeper it sits), a horn 4 or more
 BUMP_ROUNDS = 4
 BUMP = 3.0
+SQUARE = 1.3  # a cut is made square to the part between its tip and this many times as far
 STUMP = 1.0  # how far around a cut the body is smoothed, as a multiple of the part's radius
 NECK = 0.35  # the same for a head: less, as the shoulders are part of the body's shape
 
@@ -542,7 +543,10 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
         """The part is sewn onto a smooth body, rather than onto the stump it leaves: ``smooth``, how
         far around the cut the body is smoothed, as a multiple of the part's radius."""
         nonlocal rest
-        (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, t.phi, lv)
+        # square to the part, not along a distance line from its tip, which crosses a bent leg at
+        # a slant: the part's last rounds would have to tilt to follow it
+        field = square_rounds(rest, [t.seed], t.phi, SQUARE * lv)
+        (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, field, lv)
         Vr, Fr, cap_r = cap(Vr, Fr, lr, detail)
         loop_pts = Vr[lr].copy()
         Vr = smooth_stump(Vr, Fr, cap_r, lr, smooth * loop_length(loop_pts) / (2 * np.pi))

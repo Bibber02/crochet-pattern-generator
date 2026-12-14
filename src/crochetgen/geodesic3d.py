@@ -57,6 +57,41 @@ def start_vertex(surf: Surface, seed: int) -> int:
     return int(chain[len(chain) // 2])
 
 
+def square_rounds(surf: Surface, start, phi: np.ndarray, D: float, beyond: np.ndarray | None = None) -> np.ndarray:
+    """For a part worked from its tip and left open at ``D`` (an arm, a leg): rounds square to the
+    part rather than at equal distance from its tip. Distance lines from the tip of a bent leg
+    (from the toe, round the ankle) cross the shin at a slant, and a pattern that follows them
+    has to put an increase on one side and a decrease on the other in round after round, which
+    makes the leg come out crooked. The lines of the smooth function that is 0 at the start and
+    1 at the open edge run square to the shin, turn at the ankle, and end along the edge.
+
+    ``phi``: the distance from the start; the result keeps its units (cm along the part): each
+    line gets the mean distance of its points, and the edge stays at ``D``. ``beyond``: the
+    vertices past the open edge (its cap); by default those ``D`` or further from the start."""
+    if beyond is None:
+        beyond = np.nonzero(phi >= D)[0]
+    beyond = np.setdiff1d(np.asarray(beyond, dtype=np.int64), np.atleast_1d(start))
+    if len(beyond) == 0:
+        return phi
+    u = surf.harmonic(start, beyond)
+    inner = phi < D
+    # the mean distance of each line, made to grow along the part
+    edges = np.unique(np.quantile(u[inner], np.linspace(0, 1, 201)))
+    which = np.clip(np.searchsorted(edges, u[inner], side="right") - 1, 0, len(edges) - 2)
+    cnt = np.bincount(which, minlength=len(edges) - 1)
+    ok = cnt > 0
+    mid = (np.bincount(which, u[inner], minlength=len(edges) - 1)[ok] / cnt[ok])
+    mean = (np.bincount(which, phi[inner], minlength=len(edges) - 1)[ok] / cnt[ok])
+    mean = np.maximum.accumulate(mean)
+    grid_u, grid_d = np.r_[0.0, mid, 1.0], np.r_[0.0, mean, mean[-1]]
+    grid_d = grid_d * (D / max(grid_d[-1], 1e-12))
+    out = np.interp(u, grid_u, grid_d)
+    # the cap stays beyond the edge, its rim on it
+    out[beyond] = D + np.maximum(phi[beyond] - phi[beyond].min(), 0.0)
+    out[np.atleast_1d(start)] = 0.0
+    return out
+
+
 class GeoTarget:
     """Distance field and distance lines of a surface from one start: a vertex (the magic ring),
     or a line of vertices (the foundation chain of an oval start, see ``oval_seed``)."""
@@ -69,6 +104,11 @@ class GeoTarget:
         self.top = int(np.argmax(self.phi))
         self.open = surf.opening is not None  # left open at the end, to be sewn on
         self.D = float(self.phi[self.top]) if not self.open else min(float(surf.opening), 0.98 * float(self.phi[self.top]))
+        if self.open:
+            hidden = getattr(surf, "hidden", None)  # the cap over the open edge, if it is marked
+            cap = np.unique(surf.F[hidden]) if hidden is not None and np.any(hidden) else None
+            self.phi = square_rounds(surf, self.chain if self.chain is not None else [self.seed],
+                                     self.phi, self.D, cap)
         h = gauge.stitch_h_cm
         k = max(80, int(np.ceil(self.D / (h / 4))))
         self.fine = np.linspace(0, self.D, k + 1)[1:-1]
@@ -816,6 +856,21 @@ def _finish(results, sims, tried, surf, gauge, hand, where, extra_cost, *,
         if cost[id(best_even)] <= 1.03 * cost[id(best_exact)]:
             best = best_even
     target = _target(surf, best.seed, gauge, hand)
+    if shaping_budget and target.open and not best.plan.turns and not live.stopped():
+        # an arm or a leg worked from its tip: where it bends (an ankle, an elbow) a crocheter adds
+        # a pair of short rows on the outside of the bend. Without them, the fine-tuning below
+        # bends the part with an increase on one side and a decrease on the other, round after
+        # round, and the whole part comes out curved instead of turning at the bend.
+        from .shortrows3d import refine_short_rows
+
+        live.expect(shaping_budget)
+        say("trying short rows where the part bends")
+        turned, more = refine_short_rows(target, best, budget=shaping_budget, target_strain=target_strain)
+        total += more
+        tried.append(f"short rows: {more} extra simulations, score {best.fit.score:.4f} -> {turned.fit.score:.4f}")
+        if turned is not best:
+            turned.history = best.history + [(len(turned.counts), turned.fit)]
+            best = turned
     if shaping_budget and not live.stopped():
         from .shaping3d import refine_shaping
 

@@ -25,6 +25,13 @@ from .inverse3d import shape_error
 from .simulate import SHEAR, rest_gradient
 
 
+# A new increase and decrease pair in a round has to bring the fit at least this much closer (a
+# share of the score). On an arm or a leg (a piece left open to be sewn on) pairs that only chase
+# small differences, round after round, bend it into a curve: there they have to earn more.
+PAIR_GAIN = 0.005
+PAIR_GAIN_PART = 0.03
+
+
 def slide_prices(target: GeoTarget, result: GeoResult) -> list[np.ndarray]:
     """Cost of moving the bases backward one stitch at each gap in each round."""
     sim, p = result.sim, result.plan
@@ -145,7 +152,7 @@ def refine_shaping(target: GeoTarget, result: GeoResult, *, budget: int,
             # Charge for extra instructions. A new pair should help
             # appreciably more than solver noise or a small rotation.
             added = any(len(a) < len(b) for a, b in zip(p.keys, start.plan.keys))
-            margin = 0.005 * best.fit.score if added else 1e-6
+            margin = (PAIR_GAIN_PART if target.open else PAIR_GAIN) * best.fit.score if added else 1e-6
             if other.sim.converged and other.fit.score < best.fit.score - margin:
                 best = other
                 break
