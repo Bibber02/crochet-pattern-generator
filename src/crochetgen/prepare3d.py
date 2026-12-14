@@ -426,7 +426,8 @@ def find_pieces(P: Prepared, gauge: Gauge, *, log=None):
         if not needs_split(P.surf, gauge):
             P.split = Split([Piece(P.surf, None, label="body")], [])
             return P.split
-    P.split = split_model(P.surf, gauge, log=log, limbs=[(P.surf.V[l.tip], l.level, l.sure) for l in limbs])
+    P.split = split_model(P.surf, gauge, log=log, limbs=[(P.surf.V[l.tip], l.level, l.sure, l.radius)
+                                                              for l in limbs])
     if P.mirror is not None:
         from .pieces3d import mirror_pairs
 
@@ -607,6 +608,8 @@ class Limb:
     verts: np.ndarray  # the surface's vertices on it
     sure: bool = True  # False: small next to the rest, so only a part if it is big enough to crochet
     short: bool = False  # it sticks out no further than the corner of a box might
+    radius: float = 0.0  # cm: half its thickness, where it is thickest
+    reach: float = 0.0  # cm: how far it sticks out of the rest
 
 
 def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) -> list[Limb]:
@@ -635,6 +638,7 @@ def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) 
     core_lab, _ = ndi.label(core)
     sizes = np.bincount(lab.ravel(), minlength=n + 1)
     reach = ndi.maximum(d_core, lab, index=np.arange(1, n + 1))
+    thick = ndi.maximum(d_in, lab, index=np.arange(1, n + 1))
     min_vol = (1.5 * gauge.stitch_w_cm) ** 3  # an ear: a magic ring and a round or two
     grow = int(np.ceil(0.3 * r / grid.pitch)) + 2
     out = []
@@ -657,7 +661,8 @@ def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) 
         tip = int(outer[np.argmax(np.linalg.norm(surf.V[outer] - surf.V[base].mean(axis=0), axis=1))])
         t = GeoTarget(surf, tip, gauge)
         level = float(np.median(t.phi[base]))
-        out.append(Limb(tip, level, float(sizes[k] * vox), verts, short=bool(reach[k - 1] < CORNER * r)))
+        out.append(Limb(tip, level, float(sizes[k] * vox), verts, short=bool(reach[k - 1] < CORNER * r),
+                        radius=float(thick[k - 1]), reach=float(reach[k - 1])))
     return out
 
 

@@ -72,3 +72,24 @@ def test_lopsided_model_is_left_as_it_is():
     inside[20:29, 17:27, 12:18] = True  # a bump off to one side, both ways
     grid, axis, _ = symmetrize(Grid(inside, np.zeros(3), 0.1))
     assert axis is None and (grid.inside == inside).all()
+
+
+def test_a_small_nose_stays_on_the_body(tmp_path):
+    """A nose three rounds high is shaped into the body, not made and sewn on; the arms and legs
+    are still made on their own."""
+    nose = trimesh.creation.icosphere(subdivisions=2, radius=0.6)
+    nose.apply_translation([0, -3.1, 1.0])
+    parts = [_egg(), nose, _limb([2.6, 0, 0.5], [5.2, 0, -1.8], 0.9), _limb([-2.6, 0, 0.5], [-5.2, 0, -1.8], 0.9),
+             _limb([1.5, 0, -4.0], [1.7, 0, -6.5], 1.0), _limb([-1.5, 0, -4.0], [-1.7, 0, -6.5], 1.0)]
+    path = tmp_path / "nose.stl"
+    trimesh.util.concatenate(parts).export(path)
+    g = Gauge(20, 22)
+    P = prepare(path, g, height_cm=15, smooth="some")
+    notes = []
+    split = find_pieces(P, g, log=notes.append)
+    assert len(split.pieces) == 5
+    assert any("kept a bump" in n for n in notes)
+    body = next(p for p in split.pieces if p.tip is None).surf
+    c, s = P.transform
+    tip = (np.array([0, -3.7, 1.0]) - c) * s  # the nose still sticks out of the body
+    assert np.linalg.norm(body.V - tip, axis=1).min() < 0.5

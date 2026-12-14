@@ -56,6 +56,12 @@ class Split:
     notes: list[str] = field(default_factory=list)
 
 
+# a part found by its shape is shaped into the piece it is on, not made separately, when it reaches
+# fewer than this many rounds from its tip to where it meets the rest (measured along the surface)
+# and is not thin either: no more than BUMP times its own radius (half its thickness). A half-ball
+# reaches 1.6 to 2.7 times its radius by this measure (more the deeper it sits), a horn 4 or more
+BUMP_ROUNDS = 4
+BUMP = 3.0
 STUMP = 1.0  # how far around a cut the body is smoothed, as a multiple of the part's radius
 NECK = 0.35  # the same for a head: less, as the shoulders are part of the body's shape
 
@@ -514,7 +520,8 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
 
     ``limbs``: parts already found another way (``prepare3d.limb_parts``), as (tip point,
     distance from the tip to where it meets the rest, whether to mention it when it is too small
-    to make): these are cut off first, each where it meets the rest, even when the rounds would not split there (legs close together, a tail
+    to make, and optionally its radius: a part only a few rounds high and not thin is left on as
+    a bump): these are cut off first, each where it meets the rest, even when the rounds would not split there (legs close together, a tail
     along the body)."""
     say = log or (lambda *_: None)
     if genus(surf) > 0:
@@ -550,7 +557,8 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
         say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
         rest = Surface(Vr, Fr, paint=surf.paint)
 
-    for tip_pt, lv, sure in limbs:  # smallest first
+    for tip_pt, lv, sure, *radius in limbs:  # smallest first
+        radius = radius[0] if radius else 0.0
         v = int(np.argmin(np.linalg.norm(rest.V - tip_pt, axis=1)))
         t = GeoTarget(rest, v, gauge)
         if t.branches and t.fine[int(np.argmax(t.n_loops > 1))] < lv:
@@ -559,6 +567,11 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
         if not big_enough(t, lv, slack=0.85):
             if sure:
                 small.append(rest.V[v].copy())
+            continue
+        if lv < BUMP_ROUNDS * h and lv < BUMP * radius:
+            # a few rounds high and not thin (a nose, a muzzle): crocheted into the piece it is on,
+            # by its shaping, unless the rounds have to split round it (see below)
+            say(f"kept a bump {lv:.1f} cm high on the piece it is on (radius {radius:.1f} cm)")
             continue
         cut(t, lv, rest.V[v].copy())
     if len(pieces) >= 2:  # an animal or a doll: its head is made on its own too, cut at the neck
