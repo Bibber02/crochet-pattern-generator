@@ -28,14 +28,18 @@ don't need to know anything about computers to use it. You only install it once.
 
 ## Making a pattern
 
-The window has five steps on the left.
+The window has numbered steps on the left; the result appears on the right. Steps 3 to 5
+are folded away with a one-line summary, because the app recommends everything in them for
+you. Click a step's title to open it. The app follows your computer's light or dark setting.
 
-**1. What do you want to make?**
-- *A flat pattern from a picture*: for blankets, bags and pictures.
-- *An amigurumi from a 3D model or a simple shape*: for stuffed toys.
+**1. What would you like to make?**
+- *Flat pattern*: a blanket or chart from a picture, for blankets, bags and pictures.
+- *Amigurumi*: a toy from a 3D model or a simple shape, for stuffed toys.
 
-**2. Your piece**
-- **Picture** or **Model**: click **Choose…** and pick the file. 3D models can be
+**2. Your picture** or **Your model**
+- **Picture** or **Model**: click **Browse…** and pick the file. A small preview of a picture
+  appears under it. For amigurumi, choose **Start from** *3D model file* or *Simple shape* first.
+  3D models can be 3D models can be
   `.stl`, `.obj`, `.ply`, `.glb` or `.gltf`. Many free models are on sites like
   Thingiverse or Printables. For amigurumi you can also pick a **simple shape**
   (a ball, an egg, a cone…).
@@ -44,21 +48,21 @@ The window has five steps on the left.
   like Blender first. If a big part of the model was missing, the app fills it in
   as best it can and shows a message, because the shape there is a guess. Look at
   the comparison picture to check it.
-- **Kind** (flat patterns): how the picture is crocheted. *Graphgan* has one
+- **Technique** (flat patterns): how the picture is crocheted. *Graphgan* has one
   square per stitch. *Corner to corner* is worked in small tiles from one corner.
   *Tapestry* carries the other colours inside the stitches. *Filet* is lace in one
   colour.
 - **Size**: how wide the blanket, or how tall the toy, will be in centimetres.
 - **Colours**: the most yarn colours to use. For 3D models, *As in the model* uses
   the model's own colours if it has any.
-- **Picture is a** (pictures): *Drawing, cartoon or logo* gives every clearly
+- **Picture type** (pictures): *Drawing, cartoon or logo* gives every clearly
   different colour its own yarn, even a small one like a red cape or an eye, draws lines
   evenly and keeps every colour inside its lines. The report tells how wide the lines are:
   when they come out much thicker than in the picture, or are left out because the chart is
   too small for them, a bigger piece or thinner yarn helps. *Photo or painting* spends the
   colours on shading instead and keeps soft edges soft. If a colour you expected is missing,
   try one more colour.
-- **Edges** (graphgan only): *Smooth edges with taller and shorter stitches* works the
+- **Edges** (graphgan only): *Smooth the edges* works the
   rows in half double crochet (hdc). Along outlines, some stitches become a double
   crochet (dc, taller, marked with a small up triangle on the chart) or a single crochet
   (sc, shorter, down triangle), so curves and slopes look less like stairs. The row
@@ -72,17 +76,17 @@ The window has five steps on the left.
   switched off.
 - **Accuracy** (amigurumi): how long the app searches for the closest pattern. *Normal*
   takes 1 to 6 minutes, longer for a bigger toy. *Thorough* takes 3 to 4 times as long and is rarely visibly better.
-- **Simulation** defaults to *Classic*. Choose *Yarn model* for the experimental
+- **Simulation** (under **More options**) defaults to *Classic*. Choose *Yarn model* for the experimental
   pressure and fabric simulation. Start with *regular stuffing*. Choose *light*
   for less filling or *firm* for a fuller shape. Make a gauge swatch first.
   The report gives average and peak stretch in the spacing between stitches.
   If the fabric starts to gap while stuffing, add less filling and check the shape
   before sewing. These levels are estimates and depend on the yarn and filling.
-- **Try short rows for bends** lets the app add extra stitches on one side of
+- **Try short rows for bends** (under **More options**) lets the app add extra stitches on one side of
   a part, for example along the outside of a curved tail. This experimental
   option takes longer and can make the instructions more involved. It is
   off by default. For a painted model, select *One colour* to use it.
-- **Prepare for crochet** (3D model files): models from the internet are made for screens
+- **Prepare** (3D model files): models from the internet are made for screens
   and 3D printers, not yarn. They often come in loose or overlapping parts (paws floating
   just under the legs, a head pushed into a body) and have details far smaller than a
   stitch (fur, whiskers). Before the pattern is made, the app rebuilds the model the way it
@@ -94,7 +98,7 @@ The window has five steps on the left.
 - After you press **Make the pattern** for a model file, the **Check the model** tab shows the
   model as it is next to how it will be crocheted, with each piece in its own colour. Press
   **Looks good: make the pattern** to go on, or **Change the settings** to try another
-  Prepare for crochet setting or size. The text below the picture says how big the stitches
+  Prepare setting or size. The text below the picture says how big the stitches
   will be and about how many there are. If the thinnest part would get too few stitches to
   look right, it also says how big the toy should be instead.
 - While an amigurumi is being made, the **Watch it work** tab shows your model next to
@@ -110,7 +114,7 @@ The window has five steps on the left.
 
 Fill in what you have, and leave the rest on **Recommend for me**. The result then
 tells you what to use and why.
-- **Yarn thickness**: the thickness on the yarn label, like *DK* or *Worsted*. Many
+- **Thickness**: the thickness on the yarn label, like *DK* or *Worsted*. Many
   labels show it as a number from 0 to 7 inside a picture of a ball of yarn.
 - **Fibre**: acrylic, cotton, wool, a blend, or a fluffy yarn like alpaca or mohair.
   Cotton gives crisp stitches but doesn't stretch, so gaps show sooner.
@@ -123,12 +127,13 @@ tells you what to use and why.
   than the yarn label says, because toys need tight stitches.
 - **One ball**: how much one ball or skein weighs and how long it is, from the label.
   The app uses it to say how many balls to buy.
-- **Exact size** (optional): crochet a small square with your yarn and hook, count how
-  many stitches and rows fit in 10 cm, tick **I measured** and type the two numbers.
+- **I crocheted a test square and measured it** (optional): crochet a small square with
+  your yarn and hook, count how many stitches and rows fit in 10 cm, tick this and type the
+  two numbers.
   Without it, the app estimates the stitch size from the yarn and hook. Everyone
   crochets a little tighter or looser, so measuring makes the size exact.
 
-**4. Colours**
+**4. Your yarn colours**
 - Tick **Only use yarn colours I have** and add your yarns with **Add colour…** (pick
   the colour and give it a name), or **Load a list…** from a text file with one yarn per
   line, like `Cream #f5ecd7`. The app then picks the best of your colours.
@@ -137,7 +142,8 @@ tells you what to use and why.
 - Without your own list, the app chooses the ideal colours and names them (like
   *dusty blue (#7f9cb5)*) so you can look for them in a shop.
 
-**Stitch names**: US (single crochet = sc) or UK (double crochet = dc).
+**5. Stitch names and hand**: US (single crochet = sc) or UK (double crochet = dc), and
+whether you crochet right- or left-handed.
 **I crochet**: right-handed or left-handed. This changes which way the rows are read.
 
 **3. Make it**

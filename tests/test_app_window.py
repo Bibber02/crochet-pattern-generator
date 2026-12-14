@@ -340,3 +340,48 @@ def test_paint_tab_updates_the_pattern(qapp, tmp_path):
     dest = win.save(str(tmp_path / "saved"))
     assert "Cherry red" in (dest / "pattern.txt").read_text(encoding="utf-8")
     win.close()
+
+
+def test_welcome_page_until_there_is_a_result(win, tmp_path):
+    assert win.results_stack.currentWidget() is win.empty_state and not win.results_head.isVisible()
+    win.show_outcome(jobs.Outcome(tmp_path, "Rnd 1", "report", [], None))
+    assert win.results_stack.currentWidget() is win.tabs
+    assert win.results_title.text().startswith("Your pattern")
+
+
+def test_folded_steps_say_what_is_chosen(win):
+    assert not win.yarn_section.is_open() and "Recommended" in win.yarn_section.summary.text()
+    win.hook.setCurrentText("3.5 mm")
+    assert "3.5 mm hook" in win.yarn_section.summary.text()
+    win.use_mine.setChecked(True)
+    win.add_color("Cream", "#f5ecd7")
+    assert "1 colour" in win.colors_section.summary.text()
+    win.hand.setCurrentIndex(1)
+    assert "left-handed" in win.terms_section.summary.text()
+    win.yarn_section.header.click()
+    assert win.yarn_section.is_open()
+
+
+def test_only_the_rows_that_apply_are_shown(win):
+    win.show()
+    win.kind_3d.setChecked(True)
+    assert win.piece_section.title.text() == "Your model"
+    win.src_shape.setChecked(True)
+    assert win.shape.isVisible() and not win.model_row.isVisible() and not win.prepare3d.isVisible()
+    win.src_model.setChecked(True)
+    assert win.model_row.isVisible() and not win.shape.isVisible()
+    win.kind_flat.setChecked(True)
+    win.technique.setCurrentIndex(1)  # C2C: no smooth edges
+    assert not win.smooth2d.isVisible()
+    win.technique.setCurrentIndex(0)
+    assert win.smooth2d.isVisible()
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_light_and_dark_look(win, qapp, dark):
+    from crochetgen.app import theme
+
+    t = theme.apply(qapp, dark=dark)
+    assert t.dark is dark and qapp.styleSheet()
+    win.grab()  # draws without errors
+    theme.apply(qapp, dark=False)

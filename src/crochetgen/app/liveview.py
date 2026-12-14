@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QSiz
                                QWidget)
 
 from ..live import Snapshot
+from . import theme
+from .widgets import mark
 
 MAX_FACES = 4000
 MODEL_RGB = (190, 190, 195)
@@ -204,8 +206,8 @@ class ShapeView(QWidget):
         if self.panels[0].V is None and not self.panels[0].caption:
             rects = [None, QRectF(0, 0, w, h)]
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("white"))
-        p.setPen(QColor(80, 80, 80))
+        p.fillRect(self.rect(), QColor(theme.current.surface))
+        p.setPen(QColor(theme.current.muted))
         for rect, panel in zip(rects, self.panels):
             if rect is None:
                 continue
@@ -267,19 +269,24 @@ class LivePanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
         intro = QLabel("The app tries many possible patterns, simulates how each would look crocheted and "
                        "stuffed, and keeps the one closest to your model. You can watch it get closer here. "
                        "If the shape already looks good enough, press Stop: the closest pattern so far is kept.")
+        intro.setObjectName("panelIntro")
         intro.setWordWrap(True)
         v.addWidget(intro)
         self.view = ShapeView()
         v.addWidget(self.view, 1)
         self.info = QLabel("Starting…")
+        self.info.setObjectName("panelInfo")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         bar = QHBoxLayout()
         self.stop_btn = QPushButton("Stop, this is good enough")
         self.stop_btn.setMinimumHeight(36)
+        mark(self.stop_btn, danger=True)
         self.stop_btn.setToolTip("Stop searching and make the pattern from the closest shape found so far")
         self.stop_btn.clicked.connect(self._stop)
         bar.addWidget(self.stop_btn)
@@ -348,7 +355,10 @@ class FinishedPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
         self.intro = QLabel("")
+        self.intro.setObjectName("panelIntro")
         self.intro.setWordWrap(True)
         v.addWidget(self.intro)
         self.view = ShapeView()
@@ -367,6 +377,7 @@ class FinishedPanel(QWidget):
         bar.addWidget(self.by_piece)
         v.addLayout(bar)
         self.info = QLabel("")
+        self.info.setObjectName("panelInfo")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         self.finished = None
@@ -425,19 +436,24 @@ class CheckPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
         intro = QLabel("This is how the model will be crocheted. Loose parts were joined, parts too thin to "
                        "crochet were made fuller, and details smaller than a stitch were smoothed away. Each "
                        "colour is one piece, crocheted on its own and sewn on. Drag to turn.")
+        intro.setObjectName("panelIntro")
         intro.setWordWrap(True)
         v.addWidget(intro)
         self.view = ShapeView()
         v.addWidget(self.view, 1)
         self.info = QLabel("")
+        self.info.setObjectName("panelInfo")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         bar = QHBoxLayout()
         self.ok_btn = QPushButton("Looks good: make the pattern")
         self.back_btn = QPushButton("Change the settings")
+        mark(self.ok_btn, primary=True)
         for b in (self.ok_btn, self.back_btn):
             b.setMinimumHeight(36)
             bar.addWidget(b)
@@ -464,5 +480,5 @@ class CheckPanel(QWidget):
             text += "\n" + "\n".join(n[:1].upper() + n[1:] + ("" if n.endswith(".") else ".") for n in notes)
         text += "".join("\n" + a[:1].upper() + a[1:] + ("" if a.endswith(".") else ".") for a in P.advice)
         text += ("\nIf a part you want is missing or two parts should be one, go back and choose "
-                 "'Keep every detail' or 'Smooth strongly' under Prepare for crochet.")
+                 "'Keep every detail' or 'Smooth strongly' under Prepare.")
         self.info.setText(text)

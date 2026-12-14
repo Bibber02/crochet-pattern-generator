@@ -10,10 +10,12 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QHBoxLayout, QInputDialog, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
                                QPushButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
 from ..recolor2d import Painter
+from . import theme
+from .widgets import FlowLayout, mark, segmented
 
 TOOLS = {"paint": "Paint squares", "fill": "Fill a patch", "pick": "Pick a colour"}
 MARGIN_L, MARGIN_T = 34, 18  # room for the row and stitch numbers
@@ -149,7 +151,7 @@ class ChartCanvas(QWidget):
     # ---------------------------------------------------------------- drawing
     def paintEvent(self, ev):
         q = QPainter(self)
-        q.fillRect(self.rect(), QColor("white"))
+        q.fillRect(self.rect(), QColor(theme.current.surface))
         p = self.painter
         if p is None:
             q.end()
@@ -174,7 +176,7 @@ class ChartCanvas(QWidget):
                 q.setPen(thick if (p.rows - r) % 10 == 0 else thin)
                 y = int(round(MARGIN_T + r * ch))
                 q.drawLine(area.left(), y, area.right(), y)
-        q.setPen(QColor(70, 70, 70))
+        q.setPen(QColor(theme.current.muted))
         f = q.font()
         f.setPointSize(7)
         q.setFont(f)
@@ -209,15 +211,22 @@ class PaintPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
-        intro = QLabel("Fine-tune the chart by hand: pick a yarn below, then click or drag over the squares. "
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
+        intro = QLabel("Fine-tune the chart by hand: pick a yarn, then click or drag over the squares. "
                        "The written pattern, the yarn amounts, the chart and the PDF follow your changes. "
                        "Right-click a square to pick its colour; hold Ctrl and scroll to zoom.")
+        intro.setObjectName("panelIntro")
         intro.setWordWrap(True)
         v.addWidget(intro)
 
-        tools = QHBoxLayout()
+        bar = QFrame()
+        bar.setObjectName("toolbar")
+        tools = FlowLayout(bar, spacing=8)
+        tools.setContentsMargins(10, 8, 10, 8)
         self.tool_group = QButtonGroup(self)
         self.tool_buttons = {}
+        seg = []
         for key, text in TOOLS.items():
             b = QToolButton()
             b.setText(text)
@@ -226,48 +235,51 @@ class PaintPanel(QWidget):
             self.tool_group.addButton(b)
             self.tool_buttons[key] = b
             b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
-            tools.addWidget(b)
+            seg.append(b)
         self.tool_buttons["paint"].setChecked(True)
-        tools.addSpacing(12)
-        tools.addWidget(QLabel("Brush"))
+        tools.addWidget(segmented(seg))
+        brush = QWidget()
+        bh = QHBoxLayout(brush)
+        bh.setContentsMargins(0, 0, 0, 0)
+        bh.addWidget(QLabel("Brush"))
         self.brush = QSpinBox()
         self.brush.setRange(1, 9)
         self.brush.setSuffix(" square(s) wide")
+        self.brush.setMaximumWidth(160)
         self.brush.valueChanged.connect(lambda n: setattr(self.canvas, "brush", n))
-        tools.addWidget(self.brush)
-        tools.addSpacing(12)
+        bh.addWidget(self.brush)
+        tools.addWidget(brush)
         self.undo_btn, self.redo_btn = QPushButton("Undo"), QPushButton("Redo")
+        self.undo_btn.setToolTip("Undo (Ctrl+Z)")
+        self.redo_btn.setToolTip("Redo (Ctrl+Y)")
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn.clicked.connect(self.redo)
-        tools.addWidget(self.undo_btn)
-        tools.addWidget(self.redo_btn)
-        tools.addSpacing(12)
+        tools.addWidget(segmented([self.undo_btn, self.redo_btn]))
         zoom_out, zoom_in, fit = QPushButton("−"), QPushButton("+"), QPushButton("Fit")
-        for b in (zoom_out, zoom_in):
-            b.setFixedWidth(32)
         zoom_out.setToolTip("Smaller squares")
         zoom_in.setToolTip("Bigger squares")
+        fit.setToolTip("Show the whole chart")
         zoom_out.clicked.connect(lambda: self.canvas.set_cell(self.canvas.cell / 1.25))
         zoom_in.clicked.connect(lambda: self.canvas.set_cell(self.canvas.cell * 1.25))
         fit.clicked.connect(lambda: self.canvas.fit(self.scroll.viewport().size()))
-        tools.addWidget(zoom_out)
-        tools.addWidget(zoom_in)
-        tools.addWidget(fit)
+        tools.addWidget(segmented([zoom_out, zoom_in, fit]))
         self.show_picture = QCheckBox("Show the picture underneath")
         self.show_picture.toggled.connect(self._toggle_picture)
         tools.addWidget(self.show_picture)
-        tools.addStretch(1)
-        v.addLayout(tools)
+        v.addWidget(bar)
 
-        self.yarn_bar = QHBoxLayout()
-        v.addLayout(self.yarn_bar)
+        yarns = QWidget()
+        self.yarn_bar = FlowLayout(yarns, spacing=6)
+        v.addWidget(yarns)
 
         self.canvas = ChartCanvas()
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("chartScroll")
         self.scroll.setWidget(self.canvas)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(self.scroll, 1)
         self.where = QLabel(" ")
+        self.where.setProperty("hint", True)
         v.addWidget(self.where)
         self.info = QLabel("")
         self.info.setWordWrap(True)
@@ -319,10 +331,12 @@ class PaintPanel(QWidget):
         letters, counts = p.letters(), p.counts()
         for i, (yarn, L, n) in enumerate(zip(p.palette, letters, counts)):
             b = QPushButton(_swatch(yarn.rgb), f"{L or '–'}  {yarn.name}")
+            b.setIconSize(QSize(16, 16))
             b.setCheckable(True)
             b.setChecked(i == self.canvas.color)
             b.setToolTip(f"{n} squares" if n else "Not used at the moment: left out of the pattern")
             b.clicked.connect(lambda _=False, k=i: self.choose(k))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             self.yarn_bar.addWidget(b)
             self.yarn_buttons.append(b)
         add = QPushButton("Add colour…")
@@ -330,8 +344,9 @@ class PaintPanel(QWidget):
         add.setToolTip("Filet has filled blocks and open spaces only" if p.filet else
                        "Paint with a yarn the chart does not have yet")
         add.clicked.connect(self.add_color)
+        mark(add, flat=True)
         self.yarn_bar.addWidget(add)
-        self.yarn_bar.addStretch(1)
+        self.yarn_bar.invalidate()
 
     def choose(self, k: int) -> None:
         self.canvas.color = k
