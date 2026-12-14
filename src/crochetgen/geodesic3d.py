@@ -86,6 +86,15 @@ def square_rounds(surf: Surface, start, phi: np.ndarray, D: float, beyond: np.nd
     grid_u, grid_d = np.r_[0.0, mid, 1.0], np.r_[0.0, mean, mean[-1]]
     grid_d = grid_d * (D / max(grid_d[-1], 1e-12))
     out = np.interp(u, grid_u, grid_d)
+    # round the tip itself the rounds are rings round the magic ring, as distance lines are: lines
+    # of the smooth field bunch up close to a single start point, and the first rounds would be
+    # too short and leave a point at the tip. Blend over about the part's own radius.
+    edge = surf.level_loops(out, D * (1 - 1e-6))
+    if edge:
+        R = max(loop_length(e) for e in edge) / (2 * np.pi)
+        w = np.clip((phi - 0.25 * R) / (0.75 * R), 0.0, 1.0)
+        w = w * w * (3 - 2 * w)
+        out = np.where(phi < D, (1 - w) * np.minimum(phi, D) + w * out, out)
     # the cap stays beyond the edge, its rim on it
     out[beyond] = D + np.maximum(phi[beyond] - phi[beyond].min(), 0.0)
     out[np.atleast_1d(start)] = 0.0
@@ -380,6 +389,7 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
 # that ruffle (many more stitches than the circumference) or pull tight (far fewer) and still
 # score well; real crochet looks wrong long before that. Stuffing stretches stitches about 5%.
 COUNT_BAND = (0.7, 1.25)
+START_BAND = 0.9  # the lowest factor for the two rounds after a magic ring
 
 
 def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, closed: bool = False,
@@ -396,6 +406,10 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, close
         c = circumference[i]
         if q == 1:
             lo = max(3, int(np.floor(lo_f * c)))
+            if i <= 2 and not first:
+                # just after a magic ring the round has to be about as long as the model's: a short one
+                # pulls the tip into a point (a nub) that the rest of the fit hardly notices
+                lo = max(lo, int(np.floor(START_BAND * c)))
             hi = max(int(np.ceil(hi_f * c)), 12 if i == 1 else 0, lo)
             if closed and i >= len(n) - 2:
                 hi = max(6 if i == len(n) - 1 else 12, int(round(c)), lo)
@@ -518,6 +532,19 @@ def start_points(target: GeoTarget, p: GeoPlan) -> np.ndarray:
     """Where the start lies on the model, for the simulation to begin from: the magic ring's point,
     or the plan's chain stitches along the chain."""
     return target.chain_points(p.chain) if p.chain else target.start
+
+
+def round_slants(target: GeoTarget, p: GeoPlan) -> np.ndarray:
+    """For each round after the first, how much higher it has to be on one side than on the other
+    (in rows, smoothed over a sixth of the round): about 0 on a straight stretch, half a row and
+    more where the piece bends (an ankle, an elbow)."""
+    out = np.zeros(len(p.counts))
+    for r in range(1, len(p.counts)):
+        d = cKDTree(target.loop(p.levels[r - 1])).query(p.points[r])[0]
+        k = max(1, len(d) // 6)
+        sm = np.convolve(np.r_[d[-k:], d, d[:k]], np.ones(2 * k + 1) / (2 * k + 1), "valid")
+        out[r] = (sm.max() - sm.min()) / target.gauge.stitch_h_cm
+    return out
 
 
 def plan_key(p: GeoPlan) -> tuple:

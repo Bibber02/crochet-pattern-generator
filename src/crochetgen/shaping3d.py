@@ -20,16 +20,19 @@ from dataclasses import replace
 import numpy as np
 
 from . import live
-from .geodesic3d import GeoPlan, GeoResult, GeoTarget, evaluate, plan_key
+from .geodesic3d import GeoPlan, GeoResult, GeoTarget, evaluate, plan_key, round_slants
 from .inverse3d import shape_error
 from .simulate import SHEAR, rest_gradient
 
 
 # A new increase and decrease pair in a round has to bring the fit at least this much closer (a
 # share of the score). On an arm or a leg (a piece left open to be sewn on) pairs that only chase
-# small differences, round after round, bend it into a curve: there they have to earn more.
+# small differences, round after round, bend a straight stretch into a curve: there (rounds that
+# need less than STRAIGHT rows more height on one side than the other) they have to earn more.
+# Where it bends (an ankle) they shape the bend.
 PAIR_GAIN = 0.005
-PAIR_GAIN_PART = 0.03
+PAIR_GAIN_STRAIGHT = 0.03
+STRAIGHT = 0.2
 
 
 def slide_prices(target: GeoTarget, result: GeoResult) -> list[np.ndarray]:
@@ -135,6 +138,7 @@ def refine_shaping(target: GeoTarget, result: GeoResult, *, budget: int,
     sims = 0
     kw = dict(name=result.pattern.name, terms=result.pattern.terms, step=result.step,
               spacing=result.spacing, target_strain=target_strain, compression=result.compression)
+    slants = round_slants(target, best.plan) if target.open else None  # counts and rounds stay put
     while sims < budget and not live.stopped():
         prices = slide_prices(target, best)
         if not prices:
@@ -151,8 +155,9 @@ def refine_shaping(target: GeoTarget, result: GeoResult, *, budget: int,
             sims += 1
             # Charge for extra instructions. A new pair should help
             # appreciably more than solver noise or a small rotation.
-            added = any(len(a) < len(b) for a, b in zip(p.keys, start.plan.keys))
-            margin = (PAIR_GAIN_PART if target.open else PAIR_GAIN) * best.fit.score if added else 1e-6
+            added = [i for i, (a, b) in enumerate(zip(p.keys, start.plan.keys)) if len(a) < len(b)]
+            straight = target.open and any(slants[i + 1] < STRAIGHT for i in added)
+            margin = (PAIR_GAIN_STRAIGHT if straight else PAIR_GAIN) * best.fit.score if added else 1e-6
             if other.sim.converged and other.fit.score < best.fit.score - margin:
                 best = other
                 break

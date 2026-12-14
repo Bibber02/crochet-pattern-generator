@@ -68,3 +68,25 @@ def test_shin_rounds_run_square_and_plain(booted):
         keys = [k for lv, k in zip(pl.levels[1:], pl.keys) if on_shin(t.loop(lv))]
         assert len(keys) >= 4
         assert len([k for k in keys if "inc" in k and "dec" in k]) <= 1
+
+
+def test_rounds_round_the_tip_are_as_long_as_the_model(booted):
+    """Square rounds bunch up close to the magic ring; there the rounds are rings round it, or
+    the first rounds come out short and leave a point at the toe."""
+    from crochetgen.mesh3d import loop_length
+
+    legs, _, _ = booted
+    p, j = legs[0]
+    open_end(p, j.child_level)
+    t = GeoTarget(p.surf, p.tip, G)
+    geo = p.surf.geodesic(p.tip)
+    for lv in (0.2, 0.4):
+        ring = max(p.surf.level_loops(geo, lv), key=loop_length)
+        assert loop_length(t.loop(lv)) > 0.95 * loop_length(ring)
+
+
+def test_no_short_round_just_after_the_magic_ring():
+    from crochetgen.geodesic3d import plausible
+
+    n = plausible([6, 8, 16, 20, 20], [6.0, 11.0, 16.0, 20.0, 20.0])
+    assert n[1] >= 9 and n[2] >= 14
