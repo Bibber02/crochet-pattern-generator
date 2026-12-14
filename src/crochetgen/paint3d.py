@@ -227,8 +227,13 @@ def colored_pattern(pattern: Pattern, keys: list[list[str]], labels: list[np.nda
     first = labels[0]
     ring_color = letters[int(np.bincount(first).argmax())]
     old = pattern.rows
-    rows = [Row(RowKind.MAGIC_RING, (Op("sc", old[0].stated_count, ring_color),), old[0].stated_count,
-                old[0].chain, old[0].note)]
+    if old[0].kind is RowKind.OVAL:  # round 1 round the chain, in its main colour
+        first_op = old[0].items[0]
+        rows = [Row(RowKind.OVAL, (Op(first_op.stitch, first_op.count, ring_color),) + old[0].items[1:],
+                    old[0].stated_count, old[0].chain, old[0].note)]
+    else:
+        rows = [Row(RowKind.MAGIC_RING, (Op("sc", old[0].stated_count, ring_color),), old[0].stated_count,
+                    old[0].chain, old[0].note)]
     current = ring_color
     for r, (ks, lab) in enumerate(zip(keys, labels[1:]), start=1):
         tokens = []

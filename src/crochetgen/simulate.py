@@ -112,8 +112,9 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
     count); ``height``: per stitch, multiplies the sc height (default: from the stitch kind).
     ``rim``: where the last round's stitches are sewn on, for a piece that is left open."""
     g = build_graph(pattern)
-    if not pattern.rows or pattern.rows[0].kind is not RowKind.MAGIC_RING:
-        raise ValueError("the simulator needs a pattern worked in the round from a magic ring")
+    if not pattern.rows or pattern.rows[0].kind not in (RowKind.MAGIC_RING, RowKind.OVAL):
+        raise ValueError("the simulator needs a pattern worked in the round from a magic ring or an oval start")
+    oval = pattern.rows[0].kind is RowKind.OVAL
     w, h = gauge.stitch_w_cm, gauge.stitch_h_cm
     n = len(g.stitches)
     bottom, top = n, n + 1
@@ -145,10 +146,16 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
             chain = [left, *high, right]
             springs(chain[:-1], chain[1:], widths[ri], 1.0, STITCH, ri)
             strips.append((ri, left, low, high, right))
-    up = [(st.id, b) for st in g.stitches for b in st.base] + [(bottom, i) for i in rounds[0]]
+    up = [(st.id, b) for st in g.stitches for b in st.base] + ([] if oval else [(bottom, i) for i in rounds[0]])
     who = np.array([a if a != bottom else b for a, b in up])
     up = np.array(up)
     springs(up[:, 0], up[:, 1], hgt[who], 1.0, STEM, who)  # the first round's stems meet in the magic ring
+    if oval:  # the foundation chain, one stitch wide each; the start point sits in its middle
+        ch = np.asarray(g.chain)
+        springs(ch[:-1], ch[1:], w, 1.0, STITCH, -1)
+        mid = (len(ch) - 1) / 2
+        near = sorted({int(np.floor(mid)), int(np.ceil(mid))})
+        springs([bottom] * len(near), ch[near], (mid - np.floor(mid)) * w, 1.0, HELPER, -1)
     last = rounds[-1]
     if closed:
         springs([top] * len(last), last, 0.3 * w, 1.0, HELPER, -1)  # weave through the last round, pull tight
@@ -159,10 +166,12 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
 
     tris = []
     ring = rounds[0]
-    for k in range(len(ring)):
-        tris.append((bottom, ring[(k + 1) % len(ring)], ring[k]))
+    if not oval:
+        for k in range(len(ring)):
+            tris.append((bottom, ring[(k + 1) % len(ring)], ring[k]))
     diag, diag_at = [], []
-    for ri, row in enumerate(foundation[1:], start=1):
+    # an oval's first round is worked into the chain: its strip closes over the chain from both sides
+    for ri, row in enumerate(foundation[1:] if not oval else foundation, start=1 if not oval else 0):
         m = len(row)
         for k in range(m):
             s, t = g.stitches[row[k]], g.stitches[row[(k + 1) % m]]
@@ -174,6 +183,8 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
             else:
                 tris.append((a, b, t.id))
                 tris.append((a, t.id, s.id))
+                if ri == 0:
+                    continue  # round the chain: no shear (the shaping prices count rounds 2 on)
                 diag += [(s.id, b), (t.id, a)]
                 diag_at += [(ri, hgt[t.id]), (ri, hgt[s.id])]
     for ri, left, low, high, right in strips:
@@ -197,6 +208,7 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
         # around: the stitch before, this one, the one after; made to turn 2 pi / n at each stitch
         arcs = [(ri, row, True) for ri, row in enumerate(foundation)]
         arcs += [(ri, high, False) for ri, _, _, high, _ in strips]
+        turning = _oval_turning(g, rounds, w) if oval else None
         for ri, row, circular in arcs:
             around = len(rounds[ri])
             n_r = len(row) if circular else len(row) - 2
@@ -209,11 +221,27 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
             else:
                 cols += [np.asarray(row[:-2]), np.asarray(row[1:-1]), np.asarray(row[2:])]
             vals += [np.ones(n_r), np.full(n_r, -2.0), np.ones(n_r)]
-            rest.append(np.full(n_r, 2 * widths[ri] * np.sin(np.pi / around)))
+            if turning is not None and circular and ri not in g.turns:
+                # an oval's rounds are made straight along the chain and turn at its two ends
+                rest.append(2 * widths[ri] * np.sin(turning[ri] / 2))
+            else:
+                rest.append(np.full(n_r, 2 * widths[ri] * np.sin(np.pi / around)))
             stiff.append(np.full(n_r, kb))
             kind.append(np.full(n_r, BEND))
             owner.append(np.full(n_r, ri))
             m += n_r
+        if oval and len(g.chain) >= 3:  # the chain stays straight
+            ch = np.asarray(g.chain)
+            n_c = len(ch) - 2
+            at = m + np.arange(n_c)
+            rows += [at, at, at]
+            cols += [ch[:-2], ch[1:-1], ch[2:]]
+            vals += [np.ones(n_c), np.full(n_c, -2.0), np.ones(n_c)]
+            rest.append(np.zeros(n_c))
+            stiff.append(np.full(n_c, kb))
+            kind.append(np.full(n_c, BEND))
+            owner.append(np.full(n_c, -1))
+            m += n_c
         # up the piece: the stitches worked into this one, this one, those it is worked into; made
         # straight. Steps of different heights count by their slope
         kids: list[list[int]] = [[] for _ in range(n)]
@@ -227,7 +255,7 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
         r_, c_, v_, n_up = [], [], [], 0
         for st in g.stitches:
             above = kids[st.id]
-            if not above:
+            if not above or st.kind == "ch":  # (a chain has stitches above it on both sides)
                 continue
             below = st.base or (bottom,)
             h1, h0 = float(np.mean(step[above])), float(step[st.id])
@@ -256,10 +284,64 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
     return g, rounds, bottom, top, G, rest, np.concatenate(stiff), np.array(tris), meta
 
 
+def _stadium(t: np.ndarray, straight: float, perimeter: float) -> np.ndarray:
+    """Points at fractions ``t`` of the way round a stadium (two straight sides ``straight`` long
+    joined by half circles) of the given perimeter, centred on 0 with the straight sides along x.
+    ``t`` = 0 is the right-hand end of the side at -y, and the way round runs to the left first."""
+    R = max(perimeter - 2 * straight, 1e-6) / (2 * np.pi)
+    s = (np.asarray(t, float) % 1.0) * (2 * straight + 2 * np.pi * R)
+    out = np.zeros((len(s), 2))
+    a = s < straight
+    out[a] = np.column_stack([straight / 2 - s[a], np.full(a.sum(), -R)])
+    b = (s >= straight) & (s < straight + np.pi * R)
+    ang = (s[b] - straight) / R
+    out[b] = np.column_stack([-straight / 2 - R * np.sin(ang), -R * np.cos(ang)])
+    c = (s >= straight + np.pi * R) & (s < 2 * straight + np.pi * R)
+    out[c] = np.column_stack([-straight / 2 + (s[c] - straight - np.pi * R), np.full(c.sum(), R)])
+    d = s >= 2 * straight + np.pi * R
+    ang = (s[d] - 2 * straight - np.pi * R) / R
+    out[d] = np.column_stack([straight / 2 + R * np.sin(ang), R * np.cos(ang)])
+    return out
+
+
+def _oval_rounds(g, rounds, w):
+    """Where each stitch of an oval piece sits on a stadium round its chain, as made: (fraction of
+    the way round per stitch id, straight length)."""
+    straight = (len(g.chain) - 1) * w
+    t = np.zeros(len(g.stitches))
+    for ri, row in enumerate(rounds):
+        m = len(row)
+        phase = 0.0 if ri == 0 else t[g.stitches[g.before_turn(ri)[0]].base[0]]
+        t[row] = phase + np.arange(m) / m
+    return t, straight
+
+
+def _oval_turning(g, rounds, w) -> list[np.ndarray]:
+    """For each round of an oval piece, how far it turns at each of its stitches (radians): none
+    along the straight sides, all of it round the ends."""
+    t, straight = _oval_rounds(g, rounds, w)
+    out = []
+    for ri, row in enumerate(g.before_turn(i) for i in range(len(rounds))):
+        p = _stadium(t[row], straight, max(len(row) * w, 2 * straight + 6 * w))
+        a, b = p - np.roll(p, 1, axis=0), np.roll(p, -1, axis=0) - p
+        ang = np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1))
+        out.append(np.abs(ang) * (2 * np.pi / max(np.abs(ang).sum(), 1e-9)))
+    return out
+
+
 def _initial(g, rounds, bottom, top, gauge):
     w, h = gauge.stitch_w_cm, gauge.stitch_h_cm
     n = len(g.stitches)
     x = np.zeros((n + 2, 3))
+    if g.chain:
+        t, straight = _oval_rounds(g, rounds, w)
+        x[g.chain] = np.column_stack([np.linspace(-straight / 2, straight / 2, len(g.chain)),
+                                      np.zeros(len(g.chain)), np.zeros(len(g.chain))])
+        for ri, row in enumerate(rounds):
+            p = _stadium(t[row], straight, max(len(row) * w, 2 * straight + 6 * w))
+            x[row] = np.column_stack([p, np.full(len(row), (ri + 1) * h)])
+        x[top] = (0, 0, (len(rounds) + 1) * h)
+        return x
     angle = np.zeros(n)
     for ri, row in enumerate(rounds):
         m = len(row)
@@ -432,7 +514,17 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
         x = np.zeros((n_st + 2, 3))
         for row, q in zip(rounds, pts):
             x[row] = q
-        x[bottom], x[top] = b, t
+        b = np.asarray(b, float)
+        if g.chain:  # the start is the chain: its points along it, or the middle of where it lies
+            if b.ndim == 2 and len(b) == len(g.chain):
+                x[g.chain] = b
+            else:
+                c = b.reshape(-1, 3).mean(axis=0)
+                for k, j in enumerate(g.chain):  # between the first round's stitches worked into it
+                    kids = [s.id for s in g.stitches if j in s.base]
+                    x[j] = 0.5 * (c + x[kids].mean(axis=0)) if kids else c
+            b = x[g.chain].mean(axis=0)
+        x[bottom], x[top] = b.reshape(-1, 3).mean(axis=0) if b.ndim == 2 else b, t
     if x0 is None:
         # Separate the three layers at the turn, for either initialisation.
         # The solver is free to move every point, including both ends.

@@ -52,6 +52,9 @@ class RowKind(str, Enum):
     ROUND = "round"  # worked in a continuous spiral, same direction every round
     CHAIN = "chain"  # foundation chain for flat work
     CHAIN_RING = "chain_ring"  # foundation chain joined into a ring: a tube worked in rounds
+    # an oval start: a foundation chain, then round 1 worked along one side of it and back along
+    # the other (the items are worked into those 2 x ``chain`` places, first side first)
+    OVAL = "oval"
     ROW = "row"  # flat work: turn at the end, next row goes the other way
 
 
@@ -94,7 +97,7 @@ class Row:
         return list(_expand(self.items))
 
     def consumes(self) -> int:
-        if self.kind in (RowKind.MAGIC_RING, RowKind.CHAIN, RowKind.CHAIN_RING):
+        if self.kind in (RowKind.MAGIC_RING, RowKind.CHAIN, RowKind.CHAIN_RING, RowKind.OVAL):
             return 0
         return sum(spec(s).consumes for s, _ in self.stitches())
 
@@ -111,6 +114,16 @@ class Row:
         return self.produces() + (2 * self.short.width if self.short else 0)
 
 
+def oval_start(chain: int, color: str | None = None) -> Row:
+    """Round 1 around a foundation chain of ``chain`` stitches (plus one to turn), as crocheters
+    start an oval: sc in the 2nd ch from the hook and along the chain, 3 sc in the last ch, along
+    the other side, 2 sc in the last ch: ``2 * chain + 2`` stitches."""
+    if chain < 2:
+        raise ValueError("an oval start needs a chain of at least 2")
+    items = (Op("sc", chain - 1, color), Op("inc"), Op("sc", chain - 1), Op("inc"))
+    return Row(RowKind.OVAL, items, 2 * chain + 2, chain=chain)
+
+
 @dataclass
 class Pattern:
     rows: list[Row]
@@ -121,7 +134,7 @@ class Pattern:
 
     @property
     def in_the_round(self) -> bool:
-        return bool(self.rows) and self.rows[0].kind in (RowKind.MAGIC_RING, RowKind.CHAIN_RING)
+        return bool(self.rows) and self.rows[0].kind in (RowKind.MAGIC_RING, RowKind.CHAIN_RING, RowKind.OVAL)
 
     @property
     def starts_with_chain(self) -> bool:

@@ -11,6 +11,10 @@ Format (US terms shown; UK swaps stitch names, e.g. sc -> dc):
     R3: (sc, inc) x6 (18)
     R4-6: sc 18 (18)
 
+An oval start (round 1 worked along both sides of a foundation chain):
+
+    R1: ch 9, sc in 2nd ch from hook, sc 6, 3 sc in last ch, along the other side: sc 6, 2 sc in last ch (18)
+
 Flat work:
 
     Foundation: ch 10 (plus 1 ch to turn)
@@ -27,7 +31,7 @@ from __future__ import annotations
 import re
 
 from .compress import compress
-from .pattern import Item, Op, Pattern, Repeat, Row, RowKind, ShortRows
+from .pattern import Item, Op, Pattern, Repeat, Row, RowKind, ShortRows, oval_start
 from .stitches import Terms, aliases, spec
 
 _TURN_CHAIN = {"sc": 1, "slst": 1, "inc": 1, "dec": 1, "hdc": 2, "dc": 3}
@@ -65,11 +69,11 @@ def write(pattern: Pattern, *, explain_turns: bool = True) -> str:
             i += 1
             continue
         j = i
-        while j + 1 < len(rows) and rows[j + 1] == row and row.kind is not RowKind.MAGIC_RING:
+        while j + 1 < len(rows) and rows[j + 1] == row and row.kind not in (RowKind.MAGIC_RING, RowKind.OVAL):
             if row.kind is RowKind.ROW and j + 2 < len(rows) and _turning_chain(rows[j + 2]) != _turning_chain(row):
                 break  # the last row of a range must turn the same way as the others
             j += 1
-        body = _items(row.items, t)
+        body = _oval_text(row, t) if row.kind is RowKind.OVAL else _items(row.items, t)
         if row.short:
             cut = row.turn_index()
             tokens = row.stitches()
@@ -90,6 +94,19 @@ def write(pattern: Pattern, *, explain_turns: bool = True) -> str:
         lines.append(f"{label}{span}: {body}{count}{note}")
         i = j + 1
     return "\n".join(lines) + "\n"
+
+
+def _oval_text(row: Row, t: Terms) -> str:
+    """Round 1 of an oval start, the way crocheters write it."""
+    if row != oval_start(row.chain, row.items[0].color if row.items and isinstance(row.items[0], Op) else None):
+        raise ValueError("an oval start is written only in its usual form (see pattern.oval_start)")
+    sc, n = spec("sc").name(t), row.chain
+    first = row.items[0]
+    color = f"[{first.color}] " if isinstance(first, Op) and first.color else ""
+    side = f", {sc} {n - 2}" if n > 3 else f", {sc}" if n == 3 else ""
+    other = f"{sc} {n - 2}, " if n > 3 else f"{sc}, " if n == 3 else ""
+    return (f"{color}ch {n + 1}, {sc} in 2nd ch from hook{side}, 3 {sc} in last ch, "
+            f"along the other side: {other}2 {sc} in last ch")
 
 
 def _row_number(pattern: Pattern, index: int) -> int:
@@ -125,6 +142,8 @@ _FOUND_RE = re.compile(r"^Foundation\s*:\s*ch\s*(\d+)(.*)$", re.I)
 _TURN_RE = re.compile(r",?\s*(?:ch\s*\d+\s*,\s*)?turn\s*$", re.I)
 _SHORT_RE = re.compile(r",\s*turn\s*,\s*(sc|dc)\s+(\d+)\s+back\s*,\s*turn\s*,\s*"
                        r"\1\s+(\d+)\s+forward(?=\s*,|\s*$)", re.I)
+_OVAL_RE = re.compile(r"^(?:\[(?P<color>[A-Za-z0-9]+)\]\s*)?ch\s*(?P<ch>\d+)\s*,\s*(?P<sc>[a-z]+)\s+in\s+2nd\s+ch\s+from\s+hook"
+                      r".*\balong\s+the\s+other\s+side\b.*$", re.I)
 _RING_RE = re.compile(r"\s+in\s+(?:the\s+)?(?:magic\s+ring|mr)\s*$", re.I)
 _REPEAT_RE = re.compile(r"^\((.*)\)\s*x\s*(\d+)$", re.S)
 _COLOR_RE = re.compile(r"^\[([A-Za-z0-9]+)\]\s*(.*)$", re.S)
@@ -159,6 +178,18 @@ def parse(text: str) -> Pattern:
                 body, count = m.group(3), m.group(4)
                 is_round = low.startswith("r") and not low.startswith("row")
                 stated = int(count) if count else None
+                if first == 1 and not rows and (oval := _OVAL_RE.match(body)):
+                    if aliases(terms).get(oval["sc"].lower()) != "sc":
+                        raise ParseError("an oval start is worked in single crochet")
+                    row = oval_start(int(oval["ch"]) - 1, oval["color"])
+                    if stated is not None and stated != row.produces():
+                        raise ParseError(f"an oval start round a chain of {oval['ch']} makes {row.produces()} stitches, "
+                                         f"not {stated}")
+                    if last != first:
+                        raise ParseError("an oval start is one round")
+                    rows.append(row)
+                    in_round = True
+                    continue
                 if _RING_RE.search(body):
                     kind = RowKind.MAGIC_RING
                     body = _RING_RE.sub("", body)
