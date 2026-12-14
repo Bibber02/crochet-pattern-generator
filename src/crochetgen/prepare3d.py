@@ -459,7 +459,9 @@ def whole_body(split, grid: Grid | None, gauge: Gauge, *, log=None, ratio: float
     main = next((i for i, p in enumerate(split.pieces) if p.tip is None), None)
     if main is None:
         return False
-    cut = [j for j in split.joins if j.parent == main]
+    sewn = [j for j in split.joins if j.parent == main]
+    # a head's neck is the body's own shape (the shoulders run into it), not a stump to take away
+    cut = [j for j in sewn if not getattr(j, "neck", False)]
     if not cut:
         return False
     body = split.pieces[main].surf
@@ -497,6 +499,13 @@ def whole_body(split, grid: Grid | None, gauge: Gauge, *, log=None, ratio: float
         return False
     near = _edt(~taken[lab], grid.pitch) <= 0.3 * r + grid.pitch
     inside = core | (grid.inside & ~near)
+    for j in sewn:
+        if getattr(j, "neck", False):  # the head itself is not part of the body, its neck is
+            child = split.pieces[j.child].surf
+            head = voxelize(child.V, child.F, grid.pitch, gap=grid.pitch)
+            ijk = np.argwhere(head.inside)
+            idx = grid.index(head.origin + (ijk + 0.5) * grid.pitch)
+            inside[idx[:, 0], idx[:, 1], idx[:, 2]] = False
     lab2, n2 = ndi.label(inside)
     if n2 > 1:
         inside = lab2 == (np.bincount(lab2.ravel())[1:].argmax() + 1)
@@ -511,8 +520,8 @@ def whole_body(split, grid: Grid | None, gauge: Gauge, *, log=None, ratio: float
         return False
     new = Surface(V, F, list(body.warnings), paint=body.paint)
     # away from the parts the body must stay as it was
-    centres = np.array([j.loop.mean(axis=0) for j in cut])
-    reach = np.array([2.5 * np.linalg.norm(j.loop - j.loop.mean(axis=0), axis=1).mean() + r for j in cut])
+    centres = np.array([j.loop.mean(axis=0) for j in sewn])
+    reach = np.array([2.5 * np.linalg.norm(j.loop - j.loop.mean(axis=0), axis=1).mean() + r for j in sewn])
     far = (np.linalg.norm(body.V[:, None] - centres[None], axis=2) > reach[None]).all(axis=1)
     if far.sum() >= 0.05 * len(body.V):
         if float(surface_distance(body.V[far], new).mean()) > 0.5 * w:
@@ -520,7 +529,7 @@ def whole_body(split, grid: Grid | None, gauge: Gauge, *, log=None, ratio: float
     elif not 0.8 <= abs(new.volume) / max(abs(body.volume), 1e-9) <= 1.3:
         return False  # (parts all over it: at least keep its size)
     split.pieces[main] = Piece(new, None, label=split.pieces[main].label)
-    for j in cut:
+    for j in sewn:
         j.loop = closest_points(j.loop, new)[1]
     say(f"rebuilt the body as one whole shape under the {len(cut)} part(s) sewn onto it")
     return True

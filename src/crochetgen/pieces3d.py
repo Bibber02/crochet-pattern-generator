@@ -38,6 +38,7 @@ class Join:
     loop: np.ndarray
     parent: int = -1  # the piece it is sewn onto (set once all cuts are made)
     child_level: float = 0.0  # distance from the child's tip to the cut, cm
+    neck: bool = False  # a head cut off at its neck: the neck and shoulders are the body's own shape
 
 
 @dataclass
@@ -63,6 +64,8 @@ class Split:
 BUMP_ROUNDS = 4
 BUMP = 3.0
 SQUARE = 1.3  # a cut is made square to the part between its tip and this many times as far
+NECK_STARTS = 28  # start points tried on a head for the straightest neck: most cross an ear or
+# the face and say nothing, so a few would miss the top of the head
 STUMP = 1.0  # how far around a cut the body is smoothed, as a multiple of the part's radius
 NECK = 0.35  # the same for a head: less, as the shoulders are part of the body's shape
 
@@ -224,7 +227,7 @@ def find_neck(surf: Surface, gauge: Gauge, *, narrow: float = 0.85, head: float 
     from .optimize3d import fps_seeds
 
     head_v = np.flatnonzero(t.phi < 0.8 * lv)
-    for v in fps_seeds(surf, 14, first=[int(head_v[np.argmin(t.phi[head_v])])], among=head_v)[1:]:
+    for v in fps_seeds(surf, NECK_STARTS, first=[int(head_v[np.argmin(t.phi[head_v])])], among=head_v)[1:]:
         z = neck_from(v)
         if z is not None and z[3] < 0.995 * around:
             t, lv, _, around = z
@@ -539,13 +542,16 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
     def big_enough(t: GeoTarget, lv: float, slack: float = 1.0) -> bool:
         return lv >= 2 * h * slack ** 2 and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w * slack
 
-    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP) -> None:
+    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP, square: bool = False,
+            neck: bool = False) -> None:
         """The part is sewn onto a smooth body, rather than onto the stump it leaves: ``smooth``, how
         far around the cut the body is smoothed, as a multiple of the part's radius."""
         nonlocal rest
-        # square to the part, not along a distance line from its tip, which crosses a bent leg at
-        # a slant: the part's last rounds would have to tilt to follow it
-        field = square_rounds(rest, [t.seed], t.phi, SQUARE * lv)
+        # ``square``: square to the part, not along a distance line from its tip, which crosses a
+        # bent leg at a slant: the part's last rounds would have to tilt to follow it. Only for a
+        # part found where it meets the rest (``limbs``): a neck, or where the rounds split, is
+        # found as a distance line, and the other field's line at that level lies elsewhere.
+        field = square_rounds(rest, [t.seed], t.phi, SQUARE * lv) if square else t.phi
         (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, field, lv)
         Vr, Fr, cap_r = cap(Vr, Fr, lr, detail)
         loop_pts = Vr[lr].copy()
@@ -557,7 +563,7 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
         Vp, Fp, cap_p = cap(Vp, Fp, lp, detail)
         tip_new = int(np.argmin(np.linalg.norm(Vp - tip_pt, axis=1)))
         pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p, uncapped=before))
-        joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv))
+        joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv, neck=neck))
         say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
         rest = Surface(Vr, Fr, paint=surf.paint)
 
@@ -577,12 +583,12 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
             # by its shaping, unless the rounds have to split round it (see below)
             say(f"kept a bump {lv:.1f} cm high on the piece it is on (radius {radius:.1f} cm)")
             continue
-        cut(t, lv, rest.V[v].copy())
+        cut(t, lv, rest.V[v].copy(), square=True)
     if len(pieces) >= 2:  # an animal or a doll: its head is made on its own too, cut at the neck
         neck = find_neck(rest, gauge, narrow=0.93)  # with legs or ears it is one: a shallow neck will do
         if neck is not None:
             t, lv = neck
-            cut(t, lv, rest.V[t.seed].copy(), smooth=NECK)  # the shoulders stay
+            cut(t, lv, rest.V[t.seed].copy(), smooth=NECK, neck=True)  # the shoulders stay
 
     for _ in range(max_rounds):
         if not needs_split(rest, gauge):
