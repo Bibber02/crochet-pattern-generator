@@ -163,8 +163,9 @@ On the right are these tabs:
   wider). **Fill a patch** recolours all the touching squares of one colour at once, **Pick a
   colour** (or a right-click) takes the colour of a square, and **Add colour…** paints with a
   yarn the chart did not have yet (filet has blocks and spaces only). **Undo** and **Redo**
-  (Ctrl+Z, Ctrl+Y) step back and forth. Tick **Show the picture underneath** to compare with
-  your picture; hold Ctrl and scroll to zoom. The Pattern and Yarn tabs follow every change
+  (Ctrl+Z, Ctrl+Y) step back and forth. Tick **Overlay the picture** (or press O) to lay
+  your picture over the chart and compare the two; the slider next to it sets how strongly it
+  shows, and the app remembers both. Hold Ctrl and scroll to zoom. The Pattern and Yarn tabs follow every change
   straight away; the chart pictures and the PDF are made again when you look at them, open
   the PDF or save. A colour you paint away completely is left out of the pattern, and the
   others are lettered again from A. The report says how many squares you recoloured.

@@ -385,3 +385,49 @@ def test_light_and_dark_look(win, qapp, dark):
     assert t.dark is dark and qapp.styleSheet()
     win.grab()  # draws without errors
     theme.apply(qapp, dark=False)
+
+
+def test_painting_keeps_the_chart_in_place_and_overlays_the_picture(qapp, tmp_path):
+    """Clicking a square must not scroll the chart or move the focus away."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QPoint, QSettings, Qt
+    from PySide6.QtTest import QTest
+
+    from crochetgen.app.window import MainWindow
+
+    scene = Path(__file__).resolve().parents[1] / "examples" / "scene.png"
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    win = MainWindow(store)
+    win.resize(1200, 800)
+    win.show()
+    win.picture.setText(str(scene))
+    win.show_outcome(jobs.run_2d(jobs.Settings2D(picture=str(scene), width_cm=40, colors=4), tmp_path / "o"))
+    win.tabs.setCurrentWidget(win.paint_panel)
+    panel = win.paint_panel
+    qapp.processEvents()
+    panel.canvas.set_cell(30)
+    qapp.processEvents()
+    QTest.mouseClick(panel.yarn_buttons[1], Qt.MouseButton.LeftButton)
+    bar = panel.scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    buttons = list(panel.yarn_buttons)
+    for x in (200, 260, 320):
+        start = bar.value()
+        QTest.mouseClick(panel.canvas, Qt.MouseButton.LeftButton,
+                         pos=panel.canvas.mapFrom(panel.scroll.viewport(), QPoint(x, 200)))
+        qapp.processEvents()
+        assert bar.value() == start
+    assert panel.painter.changed() > 0
+    assert panel.yarn_buttons == buttons  # changed in place, not made again
+    assert qapp.focusWidget() is not panel.scroll
+
+    assert panel.show_picture.isEnabled() and not panel.picture_strength.isEnabled()
+    panel.show_picture.setChecked(True)
+    panel.picture_strength.setValue(70)
+    assert panel.canvas.show_picture and panel.canvas.picture_opacity == 0.7
+    panel.canvas.grab()
+    again = MainWindow(store)  # remembered
+    assert again.paint_panel.show_picture.isChecked() and again.paint_panel.picture_strength.value() == 70
+    again.close()
+    win.close()

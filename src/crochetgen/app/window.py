@@ -608,6 +608,7 @@ class MainWindow(QMainWindow):
 
         self.paint_panel = PaintPanel()  # shown with a flat pattern: recolour its chart by hand
         self.paint_panel.changed.connect(self._painted)
+        self.paint_panel.settings_changed.connect(self._remember_overlay)
         self._paint_stale = False  # the chart was recoloured since the pictures and PDF were written
         self.tabs.addTab(self.pattern_view, "Pattern")
         self.tabs.addTab(scroll, "Pictures")
@@ -924,6 +925,12 @@ class MainWindow(QMainWindow):
                 "yarn_weight": self.yarn_weight, "fibre": self.fibre, "strands": self.strands, "hook": self.hook,
                 "ball_g": self.ball_g, "ball_m": self.ball_m, "use_mine": self.use_mine}
 
+    def _remember_overlay(self):
+        if getattr(self, "_restoring", False):
+            return
+        self.settings_store.setValue("overlay", self.paint_panel.show_picture.isChecked())
+        self.settings_store.setValue("overlay_strength", self.paint_panel.picture_strength.value())
+
     def _remember(self):
         s = self.settings_store
         for k, wdg in self._widgets().items():
@@ -953,6 +960,13 @@ class MainWindow(QMainWindow):
                     wdg.setValue(float(val))
             except (TypeError, ValueError):
                 pass
+        self._restoring = True
+        try:
+            self.paint_panel.picture_strength.setValue(int(s.value("overlay_strength", 45)))
+        except (TypeError, ValueError):
+            pass
+        self.paint_panel.show_picture.setChecked(s.value("overlay") in (True, "true"))
+        self._restoring = False
         if s.value("kind3d") in (True, "true"):
             self.kind_3d.setChecked(True)
         for part in str(s.value("my_colors") or "").split(";"):
