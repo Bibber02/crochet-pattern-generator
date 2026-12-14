@@ -93,3 +93,28 @@ def test_a_small_nose_stays_on_the_body(tmp_path):
     c, s = P.transform
     tip = (np.array([0, -3.7, 1.0]) - c) * s  # the nose still sticks out of the body
     assert np.linalg.norm(body.V - tip, axis=1).min() < 0.5
+
+
+def test_a_head_is_sewn_onto_the_neck_not_built_into_the_body(tmp_path):
+    """A head on a neck: the body is rebuilt under the legs, but it keeps its neck, and the head
+    stays a piece of its own rather than also being part of the new body."""
+    head = trimesh.creation.icosphere(subdivisions=3, radius=2.6)
+    head.apply_translation([0, 0, 7.6])
+    neck = _limb([0, 0, 3.5], [0, 0, 5.8], 1.5)
+    parts = [_egg(), neck, head, _limb([1.5, 0, -4.0], [1.7, 0, -6.5], 1.0),
+             _limb([-1.5, 0, -4.0], [-1.7, 0, -6.5], 1.0)]
+    path = tmp_path / "doll.stl"
+    trimesh.util.concatenate(parts).export(path)
+    g = Gauge(20, 22)
+    P = prepare(path, g, height_cm=18, smooth="some")
+    split = find_pieces(P, g)
+    necks = [j for j in split.joins if j.neck]
+    assert len(necks) == 1
+    head_piece = split.pieces[necks[0].child].surf
+    body = next(p for p in split.pieces if p.tip is None).surf
+    up = np.argmax(np.ptp(P.surf.V, axis=0))  # the model's long axis
+    sign = 1 if head_piece.V[:, up].mean() > body.V[:, up].mean() else -1
+    seam = float(np.mean(necks[0].loop[:, up] * sign))
+    top = float((body.V[:, up] * sign).max())
+    assert top < seam + 0.5  # the body ends at the neck, not over the head
+    assert top > seam - 0.5  # and keeps the neck up to there
