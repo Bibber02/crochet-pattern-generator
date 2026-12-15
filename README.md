@@ -125,6 +125,11 @@ settings are starting points to calibrate from measured test pieces.
   sc 6, 2 sc in last ch (18)`). A magic ring makes every round round; a chain keeps the base
   long. The report names the start that won. Stuffing still rounds out the middle of a
   flattened body, so the warning about flat shapes stays
+- Straight arms and legs: a part that is sewn on is cut off square and worked in rounds square
+  to it (the lines of a smooth field from its tip to its open edge), not in rings at equal
+  distance from its tip, which cross a bent leg at a slant. Where it bends (an ankle), pairs of
+  short rows are tried, and an increase and decrease pair in a round has to earn a clearly
+  better fit, so a straight shin gets plain rounds instead of curving
 - The simulated stuffed piece is compared with the model in 3D (surface distance, length,
   width) and the report gives a confidence level
 - Warnings for hollows that stuffing will push out, and for flat shapes that round out; models
