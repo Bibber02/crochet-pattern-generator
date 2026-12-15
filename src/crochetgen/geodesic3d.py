@@ -27,7 +27,7 @@ from .compress import compress
 from . import live
 from .fabric3d import current_material, use_material
 from .mesh3d import Surface, loop_length, project_on_loop, resample_loop
-from .pattern import Op, Pattern, Row, RowKind, ShortRows
+from .pattern import Op, Pattern, Row, RowKind, ShortRows, oval_start
 from .rounds import GOLDEN, plan_round
 from .simulate import SimResult, simulate
 from .stitches import Terms
@@ -38,12 +38,34 @@ from .stitches import Terms
 MIN_PART_STITCHES = 6  # the smallest round that can be crocheted: 6 sc in a magic ring
 
 
+def oval_seed(surf: Surface, chain) -> int:
+    """A start for ``GeoTarget`` that is a foundation chain lying along the surface through the
+    vertices ``chain`` (an oval start) rather than one point (a magic ring): a negative number,
+    kept with the surface so it works in other processes too."""
+    ovals = surf.__dict__.setdefault("ovals", [])
+    key = tuple(int(v) for v in chain)
+    if key not in ovals:
+        ovals.append(key)
+    return -1 - ovals.index(key)
+
+
+def start_vertex(surf: Surface, seed: int) -> int:
+    """The vertex a start stands for: the magic ring's, or the middle of an oval start's chain."""
+    if seed >= 0:
+        return int(seed)
+    chain = surf.ovals[-1 - seed]
+    return int(chain[len(chain) // 2])
+
+
 class GeoTarget:
-    """Distance field and distance lines of a surface from one start vertex."""
+    """Distance field and distance lines of a surface from one start: a vertex (the magic ring),
+    or a line of vertices (the foundation chain of an oval start, see ``oval_seed``)."""
 
     def __init__(self, surf: Surface, seed: int, gauge: Gauge, hand: str = "right"):
         self.surf, self.seed, self.gauge, self.hand = surf, int(seed), gauge, hand
-        self.phi = surf.geodesic(self.seed)
+        self.chain = np.asarray(surf.ovals[-1 - self.seed]) if self.seed < 0 else None
+        self.vertex = start_vertex(surf, self.seed)
+        self.phi = surf.geodesic(self.chain if self.chain is not None else self.seed)
         self.top = int(np.argmax(self.phi))
         self.open = surf.opening is not None  # left open at the end, to be sewn on
         self.D = float(self.phi[self.top]) if not self.open else min(float(surf.opening), 0.98 * float(self.phi[self.top]))
@@ -75,6 +97,38 @@ class GeoTarget:
     @property
     def end(self) -> np.ndarray:
         return self.end_pts.mean(axis=0)
+
+    @property
+    def start_pts(self) -> np.ndarray:
+        """Where the rounds start: the magic ring's point, or the chain's points in the order made."""
+        chain = getattr(self, "chain", None)  # (set up by hand in some tests: a magic ring at ``seed``)
+        return self.surf.V[chain] if chain is not None else self.surf.V[[getattr(self, "vertex", self.seed)]]
+
+    @property
+    def start(self) -> np.ndarray:
+        return self.start_pts.mean(axis=0)
+
+    @property
+    def chain_cm(self) -> float:
+        """How long the foundation chain is (0 for a magic ring)."""
+        if self.chain is None:
+            return 0.0
+        return float(np.linalg.norm(np.diff(self.start_pts, axis=0), axis=1).sum())
+
+    def chain_stitches(self, step: int = 1) -> int:
+        """Chain stitches to make, so the chain is as long as the model's: round 1 around it then
+        has ``2 n + 2`` stitches, which for ``step`` 6 is kept a multiple of 6."""
+        n = max(2, int(round(self.chain_cm / self.gauge.stitch_w_cm)) + 1)
+        if step == 6:
+            n = max(2, 3 * int(round((n - 2) / 3)) + 2)
+        return n
+
+    def chain_points(self, n: int) -> np.ndarray:
+        """``n`` chain stitches spread evenly along the chain, in the order made."""
+        P = self.start_pts
+        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+        t = np.linspace(0, s[-1], n)
+        return np.column_stack([np.interp(t, s, P[:, k]) for k in range(3)])
 
     @property
     def branches(self) -> bool:
@@ -122,7 +176,7 @@ class GeoTarget:
             n = max(3, int(round(self.D / step_cm)))
             return self.D / n * np.arange(1, n + 1 if self.open else n)
         # "curvature": walk from the start; each round is one straight stitch-height from the last.
-        fine_pts = [self.surf.V[[self.seed]]] + self._pts + [self.end_pts]
+        fine_pts = [self.start_pts] + self._pts + [self.end_pts]
         grid = np.r_[0.0, self.fine, self.D]
 
         trees: dict[int, cKDTree] = self.__dict__.setdefault("_trees", {})
@@ -184,6 +238,7 @@ class GeoPlan:
     path_len: float  # sum of straight distances between rounds, start to end
     row_scale: float = 1.0
     turns: tuple[tuple[int, ShortRows], ...] = ()  # zero-based round and insert
+    chain: int = 0  # an oval start: chain stitches (round 1 goes round them); 0 for a magic ring
 
 
 def place_stitches(n_below: int, n_out: int, x: np.ndarray, phase: float = 0.0,
@@ -249,16 +304,20 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
     base = want.copy()
     if correction is not None:
         want = want * correction(u)
+    chain = target.chain_stitches(step) if target.chain is not None else 0
+    first = 2 * chain + 2 if chain else None
     if counts is None:
         counts = _feasible(want, step)
     elif len(counts) != len(levels):
         raise ValueError("counts do not match the number of rounds")
     else:
         counts = list(counts)
-    counts = plausible(counts, base, step, closed=not target.open)
-    # where the seam (first stitch of each round) runs: start on the side of the second axis
-    _, axes = target.surf.principal_axes()
-    ref = target.surf.V[target.seed] + 1e3 * axes[1]
+    counts = plausible(counts, base, step, closed=not target.open, first=first)
+    if chain:  # round 1 starts at the chain's last stitch (sc in the 2nd ch from the hook)
+        ref = target.start_pts[-1]
+    else:  # where the seam (first stitch of each round) runs: start on the side of the second axis
+        _, axes = target.surf.principal_axes()
+        ref = target.start + 1e3 * axes[1]
     points = [resample_loop(loops[0], counts[0], start=loops[0][np.argmin(np.linalg.norm(loops[0] - ref, axis=1))])]
     keys: list[list[str]] = []
     for i in range(1, len(counts)):
@@ -271,9 +330,9 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
         phase = ((i * GOLDEN) % 1.0) - 0.5
         keys.append(place_stitches(counts[i - 1], counts[i], x, phase))
         points.append(pts)
-    chain = [target.surf.V[[target.seed]]] + points + ([] if target.open else [target.end[None]])
-    path = sum(float(cKDTree(a).query(b)[0].mean()) for a, b in zip(chain, chain[1:]))
-    return GeoPlan(counts, levels, points, keys, path, row_scale)
+    seq = [target.start_pts] + points + ([] if target.open else [target.end[None]])
+    path = sum(float(cKDTree(a).query(b)[0].mean()) for a, b in zip(seq, seq[1:]))
+    return GeoPlan(counts, levels, points, keys, path, row_scale, chain=chain)
 
 
 # A round's stitch count stays within these factors of the model's own circumference there (in
@@ -283,7 +342,8 @@ def plan(target: GeoTarget, *, row_scale: float = 1.0, correction=None, step: in
 COUNT_BAND = (0.7, 1.25)
 
 
-def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, closed: bool = False) -> list[int]:
+def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, closed: bool = False,
+              first: int | None = None) -> list[int]:
     """Clamp counts to ``COUNT_BAND`` times the circumference (the first rounds may always
     make 6 and 12), keeping multiples of ``step`` and at most doubling or halving per round.
     ``closed``: the last rounds are pulled shut, where fabric to spare shows as a star of folds. A
@@ -291,7 +351,7 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, close
     lo_f, hi_f = COUNT_BAND
     n = list(counts)
     q = max(step, 1)
-    n[0] = q if q > 1 else int(min(max(n[0], 4), 10))  # the magic ring
+    n[0] = first if first else q if q > 1 else int(min(max(n[0], 4), 10))  # the magic ring, or round an oval's chain
     for i in range(1, len(n)):
         c = circumference[i]
         if q == 1:
@@ -329,6 +389,8 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, close
         taper = max(q, 6 // q * q)
         for i in range(len(n) - 2, -1, -1):
             n[i] = min(n[i], 2 * n[i + 1], n[i + 1] + taper)
+    if first:
+        n[0] = first
     for i in range(1, len(n)):
         least = -(-n[i - 1] // (2 * q)) * q
         n[i] = int(min(max(n[i], least), 2 * n[i - 1]))
@@ -338,7 +400,7 @@ def plausible(counts: list[int], circumference: np.ndarray, step: int = 1, close
 def to_pattern(p: GeoPlan, name: str, terms: Terms, tidy: bool = True) -> Pattern:
     """``tidy``: with the repeats found, as it is written down. A search does not need that for the
     patterns it only simulates."""
-    rows = [Row(RowKind.MAGIC_RING, (Op("sc", p.counts[0]),), p.counts[0])]
+    rows = [oval_start(p.chain) if p.chain else Row(RowKind.MAGIC_RING, (Op("sc", p.counts[0]),), p.counts[0])]
     turns = dict(p.turns)
     for i, (keys, n) in enumerate(zip(p.keys, p.counts[1:]), 1):
         rows.append(Row(RowKind.ROUND, compress([(k, None) for k in keys]) if tidy
@@ -377,7 +439,10 @@ def _sim_path(sim: SimResult) -> np.ndarray:
     open piece the last round is the end)."""
     g = sim.graph
     x = sim.positions
-    d = [float(np.linalg.norm(x[g.rows[0]] - x[sim.bottom], axis=1).mean())]
+    if g.chain:  # from the chain to the first round worked round it
+        d = [float(np.mean([np.linalg.norm(x[s] - x[g.stitches[s].base[0]]) for s in g.rows[0]]))]
+    else:
+        d = [float(np.linalg.norm(x[g.rows[0]] - x[sim.bottom], axis=1).mean())]
     for row in g.rows[1:]:
         steps = [np.linalg.norm(x[s] - x[g.stitches[s].base[0]]) for s in row]
         d.append(d[-1] + float(np.mean(steps)))
@@ -391,8 +456,19 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
     """Simulate one plan and score it against the model."""
     pattern = to_pattern(p, name, terms, tidy=False)
     sim = simulate(pattern, target.gauge, closed=not target.open, target_strain=target_strain,
-                   compression=compression, init=(p.points, target.surf.V[target.seed], target.end),
+                   compression=compression, init=(p.points, start_points(target, p), target.end),
                    rim=p.points[-1] if target.open else None)
+    spread = np.ptp(sim.positions, axis=0).max() if len(sim.positions) else 0.0
+    if not np.isfinite(sim.positions).all() or not spread < 20 * ModelIndex.of(target.surf).size:
+        # the simulation blew up (a search can propose rest lengths the fabric cannot take): a
+        # result no search keeps, rather than an error that stops the whole toy
+        sim.positions = np.nan_to_num(sim.positions, posinf=0.0, neginf=0.0)
+        sim.positions[np.abs(sim.positions) > 1e6] = 0.0
+        sim.converged = False
+        fit = Fit(1.0, 1.0, 1.0, 1.0, size_err=1.0)
+        X, vd = sim.positions, np.zeros(len(sim.positions))
+        return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
+                         p.levels, target.phi, plan=p, compression=compression)
     fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
     if target.open and target.surf.onto is not None:
         from .finish3d import seam_shift
@@ -409,8 +485,14 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
                      p.levels, target.phi, plan=p, compression=compression)
 
 
+def start_points(target: GeoTarget, p: GeoPlan) -> np.ndarray:
+    """Where the start lies on the model, for the simulation to begin from: the magic ring's point,
+    or the plan's chain stitches along the chain."""
+    return target.chain_points(p.chain) if p.chain else target.start
+
+
 def plan_key(p: GeoPlan) -> tuple:
-    return tuple(tuple(k) for k in p.keys) + (tuple(p.counts), p.turns)
+    return tuple(tuple(k) for k in p.keys) + (tuple(p.counts), p.turns, p.chain)
 
 
 def seam_error(shift: float, stitches: int, length: float, width: float) -> float:
@@ -478,6 +560,52 @@ def refine(target: GeoTarget, *, name: str, terms: Terms, step: int, spacing: st
         row_scale *= float(np.clip(1 + best.fit.height_err, 0.8, 1.25)) ** (0.5 * damp)
     best.history = history
     return best
+
+
+OVAL = 1.12  # an oval start is tried when the piece is this much wider than it is deep, or more
+
+
+def oval_candidates(surf: Surface, gauge: Gauge, ratio: float = OVAL) -> list[int]:
+    """Oval starts for a piece that is clearly wider one way than the other across its length (an
+    egg that is flatter front to back): a foundation chain across each end of the longest axis,
+    lying along the widest direction. Crocheted round a magic ring, every round comes out round
+    and stuffing makes it rounder still; round a chain, the rounds stay longer one way.
+
+    The chain is as long as the piece's width minus its depth (a stadium as wide and deep as the
+    piece has straight sides that long), and half that, both tried."""
+    if surf.opening is not None:
+        return []  # a part that is sewn on starts at its tip
+    c, axes = surf.principal_axes()
+    P = surf.V - c
+    u = P @ axes[0]
+    lo, hi = np.percentile(u, [25, 75])
+    mid = (u >= lo) & (u <= hi)
+    wide, deep = np.ptp(P[mid] @ axes[1]), np.ptp(P[mid] @ axes[2])
+    if deep <= 0 or wide < ratio * deep or wide - deep < 2 * gauge.stitch_w_cm:
+        return []
+    edge = surf.mean_edge()
+    out: list[int] = []
+    for v in (int(np.argmin(u)), int(np.argmax(u))):
+        phi = surf.geodesic(v)
+        across = np.abs((surf.V - surf.V[v]) @ axes[2])
+        along = (surf.V - surf.V[v]) @ axes[1]
+        for length in (wide - deep, 0.5 * (wide - deep)):
+            if length < 2 * gauge.stitch_w_cm:
+                continue
+            line = np.flatnonzero((phi <= 0.5 * length) & (across <= 0.75 * edge))
+            if len(line) < 3:
+                continue
+            out.append(oval_seed(surf, line[np.argsort(along[line])]))
+    return out
+
+
+def start_label(surf: Surface, seed: int, where) -> str:
+    """How a start is named in the report."""
+    if seed >= 0:
+        return f"start at ({where(surf.V[seed])})"
+    chain = surf.V[list(surf.ovals[-1 - seed])]
+    length = float(np.linalg.norm(np.diff(chain, axis=0), axis=1).sum())
+    return f"oval start (a chain {length:.1f} cm long) at ({where(chain.mean(axis=0))})"
 
 
 def seed_candidates(surf: Surface, min_gap: float) -> list[int]:
@@ -605,6 +733,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
         seeds += [int(s) for s in extra_seeds if s not in seeds]
         if cfg["seeds"] > len(seeds):
             seeds = fps_seeds(surf, cfg["seeds"], first=seeds)
+        seeds += oval_candidates(surf, gauge)
     _, view_axes = surf.principal_axes()
     live.begin(model=(surf.V, surf.F), axes=view_axes, piece=name)
     n_spc = 2 if spacing == "auto" else 1
@@ -617,10 +746,10 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     good = []
     for s, r, n in screened:
         if r is None:
-            tried.append(f"start at ({where(surf.V[s])}): the rounds split in two (branches), skipped")
+            tried.append(f"{start_label(surf, s, where)}: the rounds split in two (branches), skipped")
         else:
             extra = extra_cost(r.plan) if extra_cost else 0.0
-            tried.append(f"start at ({where(surf.V[s])}): score {r.fit.score:.3f}"
+            tried.append(f"{start_label(surf, s, where)}: score {r.fit.score:.3f}"
                          + (f" + {extra:.3f} for colour changes" if extra_cost else ""))
             good.append((r.fit.score + extra, s, n))
     if not good:
@@ -649,7 +778,7 @@ def make_geodesic(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms
     out = pmap(_screen_job, [(surf, s, gauge, hand, kw, iterations, st, sp_, fabric) for s, sp_, st in combos], jobs)
     results = []
     for (s, sp_, st), (_, r, n) in zip(combos, out):
-        label = f"start at ({where(surf.V[s])}), " if len(top) > 1 else ""
+        label = f"{start_label(surf, s, where)}, " if len(top) > 1 else ""
         tried.append(f"{label}{sp_} spacing, {'multiples of 6' if st == 6 else 'exact counts'}: "
                      f"score {r.fit.score:.3f}")
         results.append((r, n, s))

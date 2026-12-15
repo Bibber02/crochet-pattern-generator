@@ -38,6 +38,7 @@ class Join:
     loop: np.ndarray
     parent: int = -1  # the piece it is sewn onto (set once all cuts are made)
     child_level: float = 0.0  # distance from the child's tip to the cut, cm
+    neck: bool = False  # a head cut off at its neck: the neck and shoulders are the body's own shape
 
 
 @dataclass
@@ -56,6 +57,14 @@ class Split:
     notes: list[str] = field(default_factory=list)
 
 
+# a part found by its shape is shaped into the piece it is on, not made separately, when it reaches
+# fewer than this many rounds from its tip to where it meets the rest (measured along the surface)
+# and is not thin either: no more than BUMP times its own radius (half its thickness). A half-ball
+# reaches 1.6 to 2.7 times its radius by this measure (more the deeper it sits), a horn 4 or more
+BUMP_ROUNDS = 4
+BUMP = 3.0
+NECK_STARTS = 28  # start points tried on a head for the straightest neck: most cross an ear or
+# the face and say nothing, so a few would miss the top of the head
 STUMP = 1.0  # how far around a cut the body is smoothed, as a multiple of the part's radius
 NECK = 0.35  # the same for a head: less, as the shoulders are part of the body's shape
 
@@ -217,7 +226,7 @@ def find_neck(surf: Surface, gauge: Gauge, *, narrow: float = 0.85, head: float 
     from .optimize3d import fps_seeds
 
     head_v = np.flatnonzero(t.phi < 0.8 * lv)
-    for v in fps_seeds(surf, 14, first=[int(head_v[np.argmin(t.phi[head_v])])], among=head_v)[1:]:
+    for v in fps_seeds(surf, NECK_STARTS, first=[int(head_v[np.argmin(t.phi[head_v])])], among=head_v)[1:]:
         z = neck_from(v)
         if z is not None and z[3] < 0.995 * around:
             t, lv, _, around = z
@@ -514,7 +523,8 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
 
     ``limbs``: parts already found another way (``prepare3d.limb_parts``), as (tip point,
     distance from the tip to where it meets the rest, whether to mention it when it is too small
-    to make): these are cut off first, each where it meets the rest, even when the rounds would not split there (legs close together, a tail
+    to make, and optionally its radius: a part only a few rounds high and not thin is left on as
+    a bump): these are cut off first, each where it meets the rest, even when the rounds would not split there (legs close together, a tail
     along the body)."""
     say = log or (lambda *_: None)
     if genus(surf) > 0:
@@ -531,7 +541,7 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
     def big_enough(t: GeoTarget, lv: float, slack: float = 1.0) -> bool:
         return lv >= 2 * h * slack ** 2 and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w * slack
 
-    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP) -> None:
+    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP, neck: bool = False) -> None:
         """The part is sewn onto a smooth body, rather than onto the stump it leaves: ``smooth``, how
         far around the cut the body is smoothed, as a multiple of the part's radius."""
         nonlocal rest
@@ -546,11 +556,12 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
         Vp, Fp, cap_p = cap(Vp, Fp, lp, detail)
         tip_new = int(np.argmin(np.linalg.norm(Vp - tip_pt, axis=1)))
         pieces.append(Piece(Surface(Vp, Fp, paint=surf.paint), tip_new, cap=cap_p, uncapped=before))
-        joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv))
+        joins.append(Join(child=len(pieces) - 1, loop=loop_pts, child_level=lv, neck=neck))
         say(f"cut off a part {lv:.1f} cm long, {loop_length(loop_pts):.1f} cm around where it joins")
         rest = Surface(Vr, Fr, paint=surf.paint)
 
-    for tip_pt, lv, sure in limbs:  # smallest first
+    for tip_pt, lv, sure, *radius in limbs:  # smallest first
+        radius = radius[0] if radius else 0.0
         v = int(np.argmin(np.linalg.norm(rest.V - tip_pt, axis=1)))
         t = GeoTarget(rest, v, gauge)
         if t.branches and t.fine[int(np.argmax(t.n_loops > 1))] < lv:
@@ -560,12 +571,17 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
             if sure:
                 small.append(rest.V[v].copy())
             continue
+        if lv < BUMP_ROUNDS * h and lv < BUMP * radius:
+            # a few rounds high and not thin (a nose, a muzzle): crocheted into the piece it is on,
+            # by its shaping, unless the rounds have to split round it (see below)
+            say(f"kept a bump {lv:.1f} cm high on the piece it is on (radius {radius:.1f} cm)")
+            continue
         cut(t, lv, rest.V[v].copy())
     if len(pieces) >= 2:  # an animal or a doll: its head is made on its own too, cut at the neck
         neck = find_neck(rest, gauge, narrow=0.93)  # with legs or ears it is one: a shallow neck will do
         if neck is not None:
             t, lv = neck
-            cut(t, lv, rest.V[t.seed].copy(), smooth=NECK)  # the shoulders stay
+            cut(t, lv, rest.V[t.seed].copy(), smooth=NECK, neck=True)  # the shoulders stay
 
     for _ in range(max_rounds):
         if not needs_split(rest, gauge):
@@ -625,6 +641,67 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
         j.parent = best_p
     _label(pieces, joins)
     return Split(pieces, joins, notes)
+
+
+def mirror_pairs(split: Split, axis: int, plane: float, gauge: Gauge, *, log=None) -> int:
+    """On a symmetric model, make each part on one side the exact mirror image of its partner on the
+    other (across ``axis`` = ``plane``, cm), so a left and a right arm come out the same. The
+    parts are cut one after another and each cut changes what is left, so even on an exactly
+    symmetric model two partners can end up cut a little differently. Of each pair, the one with
+    the shorter seam (the cleaner cut) is kept and mirrored for the other. Returns how many parts
+    were replaced."""
+    say = log or (lambda *_: None)
+    join_of = {j.child: j for j in split.joins}
+    has_parts = {j.parent for j in split.joins}
+    leaves = [i for i, p in enumerate(split.pieces) if p.tip is not None and i in join_of and i not in has_parts]
+
+    def flip(P: np.ndarray) -> np.ndarray:
+        Q = np.array(P, float, copy=True)
+        Q[..., axis] = 2 * plane - Q[..., axis]
+        return Q
+
+    done: set[int] = set()
+    n = 0
+    for i in leaves:
+        if i in done:
+            continue
+        ji = join_of[i]
+        ci = ji.loop.mean(axis=0)
+        if abs(ci[axis] - plane) < 2 * gauge.stitch_w_cm:
+            continue  # on the middle: its own mirror image
+        best, best_d = None, np.inf
+        for k in leaves:
+            if k == i or k in done or join_of[k].parent != ji.parent:
+                continue
+            d = float(np.linalg.norm(flip(join_of[k].loop.mean(axis=0)) - ci))
+            if d < best_d:
+                best, best_d = k, d
+        radius = float(np.linalg.norm(ji.loop - ci, axis=1).mean())
+        if best is None or best_d > max(2 * gauge.stitch_w_cm, 0.5 * radius):
+            continue
+        a, b = split.pieces[i], split.pieces[best]
+        if not 0.6 <= a.surf.area / max(b.surf.area, 1e-9) <= 1.65:
+            continue
+        keep, other = (i, best) if loop_length(ji.loop) <= loop_length(join_of[best].loop) else (best, i)
+        src, jk = split.pieces[keep], join_of[keep]
+        surf = src.surf
+        V = flip(surf.V)
+        F = surf.F[:, ::-1].copy()
+        new = Surface(V, F, list(surf.warnings), paint=surf.paint)
+        new.opening, new.hidden, new.covered = surf.opening, surf.hidden, surf.covered
+        uncapped = None
+        if src.uncapped is not None:
+            uV, uF, ul = src.uncapped
+            uncapped = (flip(uV), uF[:, ::-1].copy(), ul[::-1].copy())
+        split.pieces[other] = Piece(new, src.tip, cap=src.cap.copy(), label=split.pieces[other].label,
+                                    uncapped=uncapped)
+        jo = join_of[other]
+        jo.loop, jo.child_level = flip(jk.loop)[::-1].copy(), jk.child_level
+        done.update((keep, other))
+        n += 1
+    if n:
+        say(f"made {n} part(s) the mirror image of {'its' if n == 1 else 'their'} partner on the other side")
+    return n
 
 
 def _label(pieces: list[Piece], joins: list[Join]) -> None:

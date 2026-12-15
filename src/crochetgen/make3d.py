@@ -247,6 +247,9 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
             say = log or (lambda *_: None)
             say("the model branches: cutting it into pieces")
             split = split_model(surf, gauge, log=log)
+            from .prepare3d import whole_body
+
+            whole_body(split, None, gauge, log=log)
         if split is not None:
             if len(split.pieces) > 1:
                 from .assembly3d import make_assembly, write_assembly_files

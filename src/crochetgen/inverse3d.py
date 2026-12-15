@@ -116,7 +116,7 @@ def apply_heights(p: GeoPlan, kinds: list[list[str]]) -> GeoPlan:
                 out.append(k)
                 m += 2 if k == "inc" else 1
         keys.append(out)
-    return GeoPlan(p.counts, p.levels, p.points, keys, p.path_len, p.row_scale)
+    return GeoPlan(p.counts, p.levels, p.points, keys, p.path_len, p.row_scale, chain=p.chain)
 
 
 def _resample_circular(v: np.ndarray, n: int) -> np.ndarray:

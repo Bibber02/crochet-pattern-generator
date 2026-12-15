@@ -272,8 +272,10 @@ class Studio:
             nrm = vertex_normals(X, sim.triangles)
             spots = self._spot_stitches(st, v)
             end = (f"the open edge, sewn onto piece {st.parent}" if T.open else "the closing round")
+            start = ("R1 is worked round a foundation chain (an oval start)" if v.rows[0].kind is RowKind.OVAL
+                     else "R1 is the magic ring at the tip")
             lines = [f"Piece {st.piece.letter} ({st.piece.label}), version {st.at + 1} of {len(st.versions)}: "
-                     f"R1 is the magic ring at the tip, R{len(v.rows)} is {end}.",
+                     f"{start}, R{len(v.rows)} is {end}.",
                      f"Stitch width {10 * w:.1f} mm. 'model' and 'sim': how many stitches wide the model and the "
                      "stuffed simulated round are. 'off': how far the round sits outside (+) or inside (-) the model, "
                      "mm. 'faces': which way its stitches face (x, y: the model's axes as drawn in the pictures; "
@@ -654,7 +656,7 @@ class Studio:
                 st = self.pieces[L]
                 rows = parse(f"Terms: {self.terms.value}\n" + "\n".join(p["rounds"])).rows
                 for r in rows:
-                    if r.kind not in (RowKind.MAGIC_RING, RowKind.ROUND):
+                    if r.kind not in (RowKind.MAGIC_RING, RowKind.OVAL, RowKind.ROUND):
                         raise EditError(f"piece {L}: the saved rounds are not worked in the round")
                 levels = np.asarray(p.get("levels") or st.now.levels, float)
                 if len(levels) != len(rows):
@@ -682,11 +684,13 @@ class Studio:
         g0 = st.versions[0].geo
         counts = [r.produces() for r in rows]
         points = _points(T, levels, counts)
+        chain = rows[0].chain if rows[0].kind is RowKind.OVAL else 0
+        start = T.chain_points(chain) if chain and T.chain is not None else T.start
         pattern = Pattern([replace(r, note="") for r in rows], name=g0.pattern.name, terms=self.terms)
         strain = self.target_strain if stuffing is None else STUFFING[stuffing]
         with use_material(self.material):
             sim = simulate(pattern, T.gauge, closed=not T.open, target_strain=strain, compression=g0.compression,
-                           init=(points, T.surf.V[T.seed], T.end), rim=points[-1] if T.open else None)
+                           init=(points, start, T.end), rim=points[-1] if T.open else None)
         fit, X, vd = surface_fit(T.surf, sim, np.vstack(points))
         if T.open and T.surf.onto is not None:
             from scipy.spatial import cKDTree
@@ -702,7 +706,7 @@ class Studio:
                                       T.gauge.stitch_w_cm) / ModelIndex.of(surf).size
         keys = [[s for s, _ in r.stitches()] for r in rows[1:]]
         turns = tuple((i, r.short) for i, r in enumerate(rows) if r.short is not None)
-        plan = GeoPlan(counts, np.asarray(levels, float), points, keys, 0.0, turns=turns)
+        plan = GeoPlan(counts, np.asarray(levels, float), points, keys, 0.0, turns=turns, chain=chain)
         geo = GeoResult(pattern, counts, sim, fit, T.surf, T.seed, g0.spacing, g0.step, X, vd,
                         np.asarray(levels, float), T.phi, history=list(g0.history), tried=list(g0.tried),
                         plan=plan, sims_total=g0.sims_total, compression=g0.compression, gauge=g0.gauge)
@@ -767,7 +771,8 @@ class Studio:
         if b < a:
             a, b = b, a
         if a == 1:
-            raise EditError("R1 is the magic ring: rewrite it with a replace instead (e.g. 'R1: sc 8 in magic ring')")
+            raise EditError("R1 is the start (a magic ring or a chain): rewrite it with a replace instead "
+                            "(e.g. 'R1: sc 8 in magic ring')")
         if (op.get("stitches") is None) == (op.get("add") is None):
             raise EditError("give either stitches (the new count) or add (stitches to add, negative to take away)")
         how = str(op.get("where") or "spread").strip().lower()
@@ -897,7 +902,7 @@ def parse_rounds(text: str, terms: Terms = Terms.US, before: int | None = None) 
         if note.strip():
             rows[0] = replace(rows[0], note=note.strip())
         for r in rows:
-            if r.kind not in (RowKind.MAGIC_RING, RowKind.ROUND):
+            if r.kind not in (RowKind.MAGIC_RING, RowKind.OVAL, RowKind.ROUND):
                 raise EditError("pieces are worked in the round: write rounds (R...), not rows or chains")
             count = r.produces()
         out.extend(rows)
@@ -948,10 +953,12 @@ def _rewrite(kind: str, op: dict, rows: list[Row], levels: list[float], explicit
         if b < a:
             raise EditError(f"from R{a} to R{b} goes backwards")
     new = [] if kind == "delete" else parse_rounds(op.get("text", ""), terms, rows[a - 2].produces() if a > 1 else None)
-    if a == 1 and (not new or new[0].kind is not RowKind.MAGIC_RING):
-        raise EditError("R1 is the magic ring: a new R1 must say 'in magic ring', e.g. 'R1: sc 6 in magic ring (6)'")
-    if any(r.kind is RowKind.MAGIC_RING for r in new[(1 if a == 1 else 0):]):
-        raise EditError("only R1 can be worked in the magic ring")
+    if a == 1 and (not new or new[0].kind not in (RowKind.MAGIC_RING, RowKind.OVAL)):
+        raise EditError("R1 is the start: a new R1 must say 'in magic ring', e.g. 'R1: sc 6 in magic ring (6)', or "
+                        "start on a chain, e.g. 'R1: ch 9, sc in 2nd ch from hook, sc 6, 3 sc in last ch, along the "
+                        "other side: sc 6, 2 sc in last ch (18)'")
+    if any(r.kind in (RowKind.MAGIC_RING, RowKind.OVAL) for r in new[(1 if a == 1 else 0):]):
+        raise EditError("only R1 can be the start (a magic ring or a chain)")
     if kind == "delete" and b - a + 1 >= n:
         raise EditError("a piece needs at least one round")
     out_rows = rows[:a - 1] + new + rows[b:]
@@ -1211,8 +1218,11 @@ def _settle_levels(levels: list[float], T: GeoTarget) -> list[float]:
 def _points(T: GeoTarget, levels, counts: list[int]) -> list[np.ndarray]:
     """Each round's stitches spread along its distance line on the model, as ``geodesic3d.plan``
     places them: where the simulation starts from, and the guide for lining it up."""
-    _, axes = T.surf.principal_axes()
-    ref = T.surf.V[T.seed] + 1e3 * axes[1]
+    if T.chain is not None:  # round 1 starts at the chain's last stitch, as geodesic3d.plan has it
+        ref = T.start_pts[-1]
+    else:
+        _, axes = T.surf.principal_axes()
+        ref = T.start + 1e3 * axes[1]
     loops = [T.loop(float(lv)) for lv in levels]
     out = [resample_loop(loops[0], counts[0], start=loops[0][np.argmin(np.linalg.norm(loops[0] - ref, axis=1))])]
     for i in range(1, len(counts)):

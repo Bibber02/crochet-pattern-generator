@@ -71,8 +71,10 @@ pictures (look(what="piece") shows the model file as it was too, before smoothin
 Pictures: four views around the model. The front view looks at the -y side, right at -x, back at
 +y, left at +x, each turned 20 degrees to show depth (straight=true: straight on); a small key
 shows x (red), y (green) and z (blue, up). show_rounds names which way
-stitches face with the same axes (+x, -y, up, ...). Rounds are numbered from the magic ring (R1);
-stitches from the first stitch of the round.
+stitches face with the same axes (+x, -y, up, ...). Rounds are numbered from the start (R1: the
+magic ring, or for a flattened piece the round worked along both sides of a foundation chain,
+'R1: ch 9, sc in 2nd ch from hook, sc 6, 3 sc in last ch, along the other side: sc 6, 2 sc in
+last ch (18)'); stitches from the first stitch of the round.
 """
 
 server = MCPServer("crochetgen", instructions=INSTRUCTIONS)

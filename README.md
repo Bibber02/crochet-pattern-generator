@@ -119,6 +119,12 @@ settings are starting points to calibrate from measured test pieces.
 - Search, then pick the best: several start points (the ends of the model's axes), both
   spacings and both count styles are simulated and refined, and the closest result is kept.
   For a model that is round around one axis, the milestone 4 method is tried too
+- Oval starts: a piece clearly wider than it is deep (an egg flatter front to back) is also
+  tried from a foundation chain across its end, with round 1 worked along both sides of the
+  chain (`R1: ch 9, sc in 2nd ch from hook, sc 6, 3 sc in last ch, along the other side:
+  sc 6, 2 sc in last ch (18)`). A magic ring makes every round round; a chain keeps the base
+  long. The report names the start that won. Stuffing still rounds out the middle of a
+  flattened body, so the warning about flat shapes stays
 - The simulated stuffed piece is compared with the model in 3D (surface distance, length,
   width) and the report gives a confidence level
 - Warnings for hollows that stuffing will push out, and for flat shapes that round out; models

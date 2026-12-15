@@ -43,6 +43,7 @@ class StitchGraph:
     rows: list[list[int]] = field(default_factory=list)  # live ids per row, in working order
     in_the_round: bool = False
     turns: dict[int, Turn] = field(default_factory=dict)
+    chain: list[int] = field(default_factory=list)  # an oval start's foundation chain, in the order made
 
     def before_turn(self, r: int) -> list[int]:
         row = self.rows[r]
@@ -78,6 +79,25 @@ def build_graph(pattern: Pattern) -> StitchGraph:
                 raise PatternError(f"row {r + 1}: a foundation chain must be the first row")
             for _, color in stitches:
                 ids.append(_add(g, r, "ch", color, ()))
+        elif row.kind is RowKind.OVAL:
+            if r != 0:
+                raise PatternError(f"row {r + 1}: an oval start must be the first round")
+            first = stitches[0][1] if stitches else None
+            g.chain = [_add(g, r, "ch", first, ()) for _ in range(row.chain)]
+            # the side nearest the hook first (sc in the 2nd ch from the hook, along to the first ch
+            # made), then round the end and back along the other side of the same chain stitches
+            below = g.chain[::-1] + g.chain
+            pos = 0
+            for key, color in stitches:
+                sp = spec(key)
+                if pos + sp.consumes > len(below):
+                    raise PatternError(f"round 1: needs more than the {len(below)} places along both sides of the chain")
+                base = tuple(below[pos:pos + sp.consumes])
+                pos += sp.consumes
+                for _ in range(sp.produces):
+                    ids.append(_add(g, r, "sc" if key == "inc" else key, color, base))
+            if pos != len(below):
+                raise PatternError(f"round 1: works {pos} of the {len(below)} places along both sides of the chain")
         elif row.kind is RowKind.MAGIC_RING:
             if r != 0:
                 raise PatternError(f"row {r + 1}: a magic ring must be the first round")
