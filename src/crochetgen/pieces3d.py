@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import scipy.sparse as sp
 
-from .geodesic3d import GeoTarget, seed_candidates
+from .geodesic3d import GeoTarget, seed_candidates, square_rounds
 from .chart2d import Gauge
 from .mesh3d import Surface, loop_length
 
@@ -63,6 +63,7 @@ class Split:
 # reaches 1.6 to 2.7 times its radius by this measure (more the deeper it sits), a horn 4 or more
 BUMP_ROUNDS = 4
 BUMP = 3.0
+SQUARE = 1.3  # a cut is made square to the part between its tip and this many times as far
 NECK_STARTS = 28  # start points tried on a head for the straightest neck: most cross an ear or
 # the face and say nothing, so a few would miss the top of the head
 STUMP = 1.0  # how far around a cut the body is smoothed, as a multiple of the part's radius
@@ -541,11 +542,17 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
     def big_enough(t: GeoTarget, lv: float, slack: float = 1.0) -> bool:
         return lv >= 2 * h * slack ** 2 and float(np.interp(lv, t.fine, t.lengths)) >= 6 * w * slack
 
-    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP, neck: bool = False) -> None:
+    def cut(t: GeoTarget, lv: float, tip_pt: np.ndarray, smooth: float = STUMP, square: bool = False,
+            neck: bool = False) -> None:
         """The part is sewn onto a smooth body, rather than onto the stump it leaves: ``smooth``, how
         far around the cut the body is smoothed, as a multiple of the part's radius."""
         nonlocal rest
-        (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, t.phi, lv)
+        # ``square``: square to the part, not along a distance line from its tip, which crosses a
+        # bent leg at a slant: the part's last rounds would have to tilt to follow it. Only for a
+        # part found where it meets the rest (``limbs``): a neck, or where the rounds split, is
+        # found as a distance line, and the other field's line at that level lies elsewhere.
+        field = square_rounds(rest, [t.seed], t.phi, SQUARE * lv) if square else t.phi
+        (Vp, Fp, lp), (Vr, Fr, lr) = cut_surface(rest, field, lv)
         Vr, Fr, cap_r = cap(Vr, Fr, lr, detail)
         loop_pts = Vr[lr].copy()
         Vr = smooth_stump(Vr, Fr, cap_r, lr, smooth * loop_length(loop_pts) / (2 * np.pi))
@@ -576,7 +583,7 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
             # by its shaping, unless the rounds have to split round it (see below)
             say(f"kept a bump {lv:.1f} cm high on the piece it is on (radius {radius:.1f} cm)")
             continue
-        cut(t, lv, rest.V[v].copy())
+        cut(t, lv, rest.V[v].copy(), square=True)
     if len(pieces) >= 2:  # an animal or a doll: its head is made on its own too, cut at the neck
         neck = find_neck(rest, gauge, narrow=0.93)  # with legs or ears it is one: a shallow neck will do
         if neck is not None:
