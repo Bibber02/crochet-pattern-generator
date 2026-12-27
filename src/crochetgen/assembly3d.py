@@ -14,9 +14,10 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .chart2d import Gauge
-from .geodesic3d import GeoResult, make_geodesic
+from .geodesic3d import GeoResult
+from .grow3d import make_piece
 from .mesh3d import Surface, loop_length
-from .pieces3d import Join, Piece, Split, end_gap, set_length
+from .pieces3d import Join, Piece, Split, end_gap, set_length, way_out
 from .stitches import Terms
 from .text import write
 
@@ -181,7 +182,7 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
                   hand: str = "right", target_strain: float = 0.05, compression: float = 0.5,
                   jobs: int | None = None, stitches: str = "sc", log=None, step="auto", spacing="auto",
                   iterations: int = 10, paint=None, colors: int | None = None, yarns=None,
-                  model: Surface | None = None, short_rows: bool = False) -> AssemblyResult:
+                  model: Surface | None = None, short_rows: bool = False, method: str = "auto") -> AssemblyResult:
     """``model``: the whole model the pieces were cut from, to compare the finished toy with."""
     say = log or (lambda *_: None)
     groups = twins(split)
@@ -206,11 +207,11 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
         say(f"piece {letter} ({label}){' x' + str(len(g)) if len(g) > 1 else ''}: {len(p.surf.V)} points")
         from .make3d import color_cost, color_seeds
 
-        geo = make_geodesic(p.surf, gauge, name=f"{name}, piece {letter}", terms=terms, seed=p.tip,
-                            step=step, spacing=spacing, iterations=iterations, effort=effort, hand=hand,
-                            target_strain=target_strain, compression=compression, log=log, jobs=jobs,
-                            stitches=stitches, extra_cost=color_cost(paint, colors, yarns),
-                            extra_seeds=color_seeds(p.surf, paint, colors, yarns) if p.tip is None else ())
+        geo = make_piece(p.surf, gauge, method=method, name=f"{name}, piece {letter}", terms=terms, seed=p.tip,
+                         step=step, spacing=spacing, iterations=iterations, effort=effort, hand=hand,
+                         target_strain=target_strain, compression=compression, log=log, jobs=jobs,
+                         stitches=stitches, out_of=way_out(p), extra_cost=color_cost(paint, colors, yarns),
+                         extra_seeds=color_seeds(p.surf, paint, colors, yarns) if p.tip is None else ())
         results.append(PieceResult(letter, label, len(g), list(g), geo))
     painted = None
     if paint is not None:
@@ -280,7 +281,7 @@ def refine_assembly(split, results, model, finished, *, effort, hand, target_str
 
         if polish:
             g = piece.geo
-            target = GeoTarget(surf, g.seed, g.gauge, hand)
+            target = GeoTarget(surf, g.seed, g.gauge, hand, g.rounds)
             budget = 64 if effort == "normal" else 120
             live.expect(budget)
             best, used = refine_shaping(target, g, budget=budget, target_strain=target_strain)

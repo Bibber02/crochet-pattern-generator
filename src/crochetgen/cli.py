@@ -83,8 +83,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="how fine the recommended stitches are when you give no gauge, yarn or hook: small "
                         "follows the model more closely but is more work")
     m.add_argument("--method", choices=["auto", "geodesic", "profile"], default="auto",
-                   help="3D model: geodesic = rounds along distance lines (any closed shape), profile = round "
-                        "around one axis, auto = try both and keep the closer result")
+                   help="3D model: auto = write each piece row by row, geodesic = search for the closest stitch "
+                        "counts instead (slower, and the result is lumpier), profile = round around one axis")
     m.add_argument("--axis", choices=["auto", "x", "y", "z"], default="auto",
                    help="profile method: axis the model is round around")
     m.add_argument("--start", default="auto",
@@ -98,8 +98,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="left-handed crochet mirrors the piece: matters for lopsided 3D models")
     m.add_argument("--iterations", type=int, default=10, help="simulate-and-refine passes (more = slower, better)")
     m.add_argument("--effort", choices=["quick", "normal", "thorough"], default="normal",
-                   help="3D model: how hard to search (start points, optimizer budget). quick takes "
-                        "a minute or two, normal 1 to 6 minutes (longer for a big toy), thorough 3 to 4 times that")
+                   help="3D model: how many corrections and short rows to try. quick takes about "
+                        "a minute, normal a minute or two (longer for a big toy), thorough a few minutes")
     m.add_argument("--stitches", choices=["sc", "mixed"], default="sc",
                    help="3D model: mixed lets the optimizer use taller stitches (hdc, dc) where they help")
     m.add_argument("--short-rows", action="store_true",

@@ -40,7 +40,7 @@ Crochet pattern generator: amigurumi patterns from 3D models, refined by you.
 How it works: open_model runs the generator, which rebuilds the model for crochet (smoothing
 details smaller than a stitch), splits it into pieces (body, head, legs, ears...), plans every
 round of single crochet and simulates the stuffed fabric until each piece matches its part of
-the model. That takes one to several minutes: open_model returns while it works, then call
+the model. That takes about a minute or two: open_model returns while it works, then call
 wait_for_pattern until it is done.
 
 Your job is the judgement the generator cannot make. Look first: look(what="model") shows the

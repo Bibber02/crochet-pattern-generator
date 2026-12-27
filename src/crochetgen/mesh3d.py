@@ -181,7 +181,24 @@ class Surface:
         # the heat method's sign convention: distance grows away from the source
         if np.median(phi) < 0:
             phi = -phi
-        return phi - phi.min()
+        phi = phi - phi.min()
+        return phi if len(src) == 1 else self._near_line(phi, src)
+
+    def _near_line(self, phi: np.ndarray, src: np.ndarray) -> np.ndarray:
+        """The heat method is off near a line of points (a foundation chain, the edge of an opening): it
+        is not 0 all along it, and everything further away is short by about as much. Within a few
+        edges of the line the straight distance is right, so go by that there, and shift the rest."""
+        from scipy.spatial import cKDTree
+
+        e = cKDTree(self.V[src]).query(self.V)[0]
+        a = 4.0 * self.mean_edge()
+        near = phi < 2.5 * a  # (not the other side of a thin part)
+        ring = near & (e > a) & (e < 2 * a)
+        if not ring.any():
+            return phi
+        far = phi + float(np.median(e[ring] - phi[ring]))
+        w = np.clip((e - a) / a, 0.0, 1.0)
+        return np.where(near & (e < 2 * a), (1 - w) * e + w * far, np.maximum(far, 0.0))
 
     def harmonic(self, sources, sinks) -> np.ndarray:
         """The smooth function that is 0 at ``sources`` and 1 at ``sinks`` and as even as it can be

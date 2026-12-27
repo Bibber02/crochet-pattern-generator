@@ -12,7 +12,7 @@ from .chart2d import Gauge
 from .fabric3d import YarnModel, use_material
 from .pdf import MARGIN, PAGE, _fit, _page, _text_pages
 from .profile3d import Profile, builtin, profile_from_mesh, read_profile
-from .geodesic3d import make_geodesic, surface_fit
+from .geodesic3d import surface_fit
 from .mesh3d import Surface, load_surface, nearest_vertex
 from .parallel import pool
 from .render3d import compare_image, preview_image, profile_image
@@ -108,9 +108,9 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None,
             prepare=None, stitch_size: str = "medium", short_rows: bool = False,
             material: YarnModel | None = None) -> Result3D:
-    """``method`` (meshes only): ``profile`` treats the model as round around one axis (milestone 4),
-    ``geodesic`` lays rounds along distance lines over the surface (any closed shape), ``auto`` tries
-    both when the model is round and keeps the closer simulated result.
+    """``method`` (meshes only): ``auto`` writes each piece row by row (``grow3d``), ``geodesic`` changes
+    whole patterns here and there and keeps what lands closest to the model (``geodesic3d``: slower, and
+    lumpier), ``profile`` treats the model as round around one axis.
 
     With ``material=YarnModel()``, use nonlinear stitch mechanics and compressible
     stuffing. Then ``target_strain`` controls nominal firmness, with 0.05 regular.
@@ -213,14 +213,15 @@ def _to_file(transform):
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
                stitches="sc", pieces="auto", colors=None, yarns=None, plan=None, prepare=None, short_rows=False):
+    from .pieces3d import needs_split
+    from .prepare3d import Prepared, find_pieces
+    from .prepare3d import prepare as prepare_model
+
     name = name or path.stem
     split = None
     if prepare is not None:
         # rebuilt for crochet first (prepare3d): loose parts joined, thin parts thickened, small
         # details smoothed, and the pieces found from its shape
-        from .prepare3d import Prepared, find_pieces
-        from .prepare3d import prepare as prepare_model
-
         P = prepare if isinstance(prepare, Prepared) else prepare_model(
             path, gauge, height_cm=height_cm, width_cm=width_cm, smooth=prepare, log=log)
         if P.split is None and pieces != "one":
@@ -229,27 +230,27 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         transform = (P.transform[0], P.transform[1], P)
         if pieces != "one" and start in ("auto", "", None):
             split = P.split
-        if method == "auto":
-            method = "geodesic"  # the profile method would read the file again, unprepared
     else:
         surf, transform = load_surface(path, height_cm=height_cm, width_cm=width_cm,
                                        detail_cm=min(0.25, gauge.stitch_h_cm / 2))
     paint = surf.paint if colors != 0 else None
     if short_rows and paint is not None:
         raise ValueError("For short rows, choose one colour (ignore the model's colours) or set --colors 0.")
-    if paint is not None and method == "auto":
-        method = "geodesic"  # colours are placed on the stitches' positions on the model
     seed = _seed_from(start, surf, transform)
     if pieces != "one" and seed is None:
-        from .pieces3d import needs_split, split_model
+        from .pieces3d import split_model
+        from .prepare3d import whole_body
 
         if split is None and (pieces == "split" or needs_split(surf, gauge)):
             say = log or (lambda *_: None)
             say("the model branches: cutting it into pieces")
-            split = split_model(surf, gauge, log=log)
-            from .prepare3d import whole_body
-
-            whole_body(split, None, gauge, log=log)
+            try:  # the parts are found in the model drawn as small cubes, unsmoothed
+                P = prepare_model(path, gauge, height_cm=height_cm, width_cm=width_cm, smooth="none", log=log)
+                split = find_pieces(P, gauge, log=log)
+                surf, transform, paint = P.surf, (*P.transform, P), P.surf.paint if colors != 0 else None
+            except ValueError:  # it cannot be drawn that way (or has a hole through it): cut the surface itself
+                split = split_model(surf, gauge, log=log)
+                whole_body(split, None, gauge, log=log)
         if split is not None:
             if len(split.pieces) > 1:
                 from .assembly3d import make_assembly, write_assembly_files
@@ -258,29 +259,34 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                                     target_strain=target_strain, compression=compression, jobs=jobs,
                                     stitches=stitches, log=log, step=step, spacing=spacing,
                                     iterations=iterations, paint=paint, colors=colors, yarns=yarns,
-                                    model=surf, short_rows=short_rows)
+                                    model=surf, short_rows=short_rows, method=method)
                 res.warnings = list(surf.warnings) + res.warnings
                 res.report = with_yarn(res.report, plan, _stitches_by_colour(
                     [r.geo.pattern for r in res.pieces], [r.count for r in res.pieces], res.painted), res.painted, yarns)
                 if out_dir is not None:
                     write_assembly_files(Path(out_dir), name, res)
                 return res
-    geo = make_geodesic(surf, gauge, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
-                        iterations=iterations, effort=effort, hand=hand, target_strain=target_strain,
-                        compression=compression, log=log, jobs=jobs, stitches=stitches,
-                        coords=_to_file(transform),
-                        extra_cost=color_cost(paint, colors, yarns), extra_seeds=color_seeds(surf, paint, colors, yarns))
+    from .grow3d import make_piece
+
+    if pieces == "one" and seed is None and needs_split(surf, gauge):
+        method = "geodesic"  # which finds that the rounds split from every start, and says what to do about it
+    geo = make_piece(surf, gauge, method=method, name=name, terms=terms, seed=seed, step=step, spacing=spacing,
+                     iterations=iterations, effort=effort, hand=hand, target_strain=target_strain,
+                     compression=compression, log=log, jobs=jobs, stitches=stitches,
+                     coords=_to_file(transform),
+                     extra_cost=color_cost(paint, colors, yarns), extra_seeds=color_seeds(surf, paint, colors, yarns))
     if short_rows:
         from .shortrows3d import try_short_rows
 
         geo = try_short_rows(geo, effort=effort, target_strain=target_strain, hand=hand, log=log,
                              coords=_to_file(transform))
-    chosen_method = "rounds along distance lines from the start point"
+    chosen_method = ("written row by row" if geo.method == "rows"
+                     else "rounds along distance lines from the start point")
     round_note = None
     profile_sims = 0
     from . import live
 
-    if method == "auto" and start in ("auto", "top", "bottom") and not live.stopped():
+    if method == "geodesic" and start in ("auto", "top", "bottom") and not live.stopped():
         # a model that is round around one axis can also be made the milestone 4 way: try it too
         try:
             mp = profile_from_mesh(path, axis=axis)

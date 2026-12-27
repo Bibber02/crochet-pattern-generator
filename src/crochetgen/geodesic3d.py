@@ -103,12 +103,48 @@ def square_rounds(surf: Surface, start, phi: np.ndarray, D: float, beyond: np.nd
     return out if np.isfinite(out).all() else phi
 
 
+def even_rounds(surf: Surface, phi: np.ndarray, back: np.ndarray, D: float) -> np.ndarray:
+    """Rounds that start as rings round the start and arrive all together at the end: the far point of
+    a closed piece, or the edge of an open one (``back``: the distance from there; ``D``: how far it
+    is from the start).
+
+    Lines at equal distance from the start (``phi``) are what crocheted rounds follow, but they arrive
+    together only on a round, straight piece. On an egg that is wider than it is deep the last ones are
+    long slits, and nobody closes a toy along a slit; on a bent leg they reach the edge at a slant. So
+    towards the end these lines are more and more those at equal distance from *it*, with the difference
+    spread over the whole piece, where it is a few percent of a row. The result is in cm along the
+    piece: each round one mean row further than the last."""
+    t = phi / np.maximum(phi + back, 1e-9)
+    w = t * t * (3 - 2 * t)
+    return in_cm(surf, (1 - w) * phi + w * (D - back))
+
+
+def in_cm(surf: Surface, f: np.ndarray, k: int = 160) -> np.ndarray:
+    """``f`` with its lines relabelled by how far along the piece they are: the mean gap between two lines
+    is the area between them over their length."""
+    lo, hi = float(f.min()), float(f.max())
+    area = np.bincount(surf.F.ravel(), np.repeat(surf.face_areas / 3, 3), len(f))
+    order = np.argsort(f)
+    below = np.cumsum(area[order])
+    c = np.linspace(lo, hi, k + 1)
+    A = np.interp(c, f[order], below)
+    mid = 0.5 * (c[1:] + c[:-1])
+    L = np.array([sum(map(loop_length, surf.level_loops(f, m))) for m in mid])
+    even = np.diff(c)
+    gap = np.clip(np.diff(A) / np.maximum(L, 1e-9), 0.5 * even, 2.0 * even)
+    # at the two ends the lines are rings round a point, and the mesh too coarse to measure them
+    ends = (mid < c[0] + 0.04 * (hi - lo)) | (mid > c[-1] - 0.04 * (hi - lo))
+    return np.interp(f, c, np.r_[0.0, np.cumsum(np.where(ends, even, gap))])
+
+
 class GeoTarget:
     """Distance field and distance lines of a surface from one start: a vertex (the magic ring),
-    or a line of vertices (the foundation chain of an oval start, see ``oval_seed``)."""
+    or a line of vertices (the foundation chain of an oval start, see ``oval_seed``). ``rounds``: which
+    lines the rounds follow, "distance" (from the start; square to the part on one that is left open,
+    see ``square_rounds``) or "even" (``even_rounds``)."""
 
-    def __init__(self, surf: Surface, seed: int, gauge: Gauge, hand: str = "right"):
-        self.surf, self.seed, self.gauge, self.hand = surf, int(seed), gauge, hand
+    def __init__(self, surf: Surface, seed: int, gauge: Gauge, hand: str = "right", rounds: str = "distance"):
+        self.surf, self.seed, self.gauge, self.hand, self.rounds = surf, int(seed), gauge, hand, rounds
         self.chain = np.asarray(surf.ovals[-1 - self.seed]) if self.seed < 0 else None
         self.vertex = start_vertex(surf, self.seed)
         self.phi = surf.geodesic(self.chain if self.chain is not None else self.seed)
@@ -118,9 +154,12 @@ class GeoTarget:
         if self.open:
             hidden = getattr(surf, "hidden", None)  # the cap over the open edge, if it is marked
             cap = np.unique(surf.F[hidden]) if hidden is not None and np.any(hidden) else None
+        if rounds == "even":
+            self._even(cap if self.open else None)
+        elif self.open:
             self.phi = square_rounds(surf, self.chain if self.chain is not None else [self.seed],
                                      self.phi, self.D, cap)
-        h = gauge.stitch_h_cm
+        h = self.gauge.stitch_h_cm
         k = max(80, int(np.ceil(self.D / (h / 4))))
         self.fine = np.linspace(0, self.D, k + 1)[1:-1]
         self.lengths = np.zeros(len(self.fine))
@@ -144,6 +183,25 @@ class GeoTarget:
         # where the rounds end: the far point, or the edge that is sewn on
         self.end_pts = resample_loop(self.loop(self.D), 48) if self.open else surf.V[[self.top]]
         self.end_length = loop_length(self.end_pts) if self.open else 0.0
+
+    def _even(self, cap) -> None:
+        if not self.open:
+            self.phi = even_rounds(self.surf, self.phi, self.surf.geodesic(self.top), self.D)
+            self.top = int(np.argmax(self.phi))
+            self.D = float(self.phi[self.top])
+            return
+        beyond = np.zeros(len(self.phi), dtype=bool)
+        beyond[cap if cap is not None else np.flatnonzero(self.phi >= self.D)] = True
+        edge = np.unique(self.surf.F[beyond[self.surf.F].any(axis=1) & ~beyond[self.surf.F].all(axis=1)])
+        edge = edge[beyond[edge]]
+        if len(edge) < 3:
+            return
+        back = self.surf.geodesic(edge)
+        phi = np.where(beyond, 0.0, even_rounds(self.surf, self.phi, back, float(self.phi[edge].mean())))
+        self.D = float(phi.max()) + 1e-6
+        phi[beyond] = self.D + back[beyond]  # the cap stays beyond the edge, its rim on it
+        phi[edge] = self.D
+        self.phi = phi
 
     @property
     def end(self) -> np.ndarray:
@@ -488,6 +546,13 @@ class GeoResult:
     state: tuple | None = None  # (corr_u, corr_v, row_scale) that produced it
     compression: float = 0.5  # the fabric setting it was simulated with
     gauge: Gauge | None = None
+    rounds: str = "distance"  # which lines of the model its rounds follow (``GeoTarget``)
+    method: str = "search"  # how it was found: "search" (``make_geodesic``) or "rows" (``grow3d``)
+
+
+def target_of(res: GeoResult, hand: str = "right") -> GeoTarget:
+    """The model as ``res`` was planned on it."""
+    return _target(res.target, res.seed, res.gauge, hand, res.rounds)
 
 
 def _sim_path(sim: SimResult) -> np.ndarray:
@@ -510,6 +575,7 @@ def _sim_path(sim: SimResult) -> np.ndarray:
 def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing: str, step: int,
              target_strain: float, compression: float) -> GeoResult:
     """Simulate one plan and score it against the model."""
+    lines = getattr(target, "rounds", "distance")  # (a target may be set up by hand in a test)
     pattern = to_pattern(p, name, terms, tidy=False)
     sim = simulate(pattern, target.gauge, closed=not target.open, target_strain=target_strain,
                    compression=compression, init=(p.points, start_points(target, p), target.end),
@@ -524,7 +590,7 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
         fit = Fit(1.0, 1.0, 1.0, 1.0, size_err=1.0)
         X, vd = sim.positions, np.zeros(len(sim.positions))
         return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
-                         p.levels, target.phi, plan=p, compression=compression)
+                         p.levels, target.phi, plan=p, compression=compression, rounds=lines)
     fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
     if target.open and target.surf.onto is not None:
         from .finish3d import seam_shift
@@ -538,7 +604,7 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
                                   target.gauge.stitch_w_cm) / ModelIndex.of(surf).size
     live.simulated(fit.score, X, sim.triangles)
     return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
-                     p.levels, target.phi, plan=p, compression=compression)
+                     p.levels, target.phi, plan=p, compression=compression, rounds=lines)
 
 
 def start_points(target: GeoTarget, p: GeoPlan) -> np.ndarray:
@@ -668,6 +734,39 @@ def oval_candidates(surf: Surface, gauge: Gauge, ratio: float = OVAL) -> list[in
     return out
 
 
+def sole_candidates(surf: Surface, gauge: Gauge, way: np.ndarray, ratio: float = OVAL) -> list[int]:
+    """Starts for a leg with a foot: under the foot, straight below the open end (``way``: the direction
+    out of it), as a crocheter would make it, rather than at the toe. A foundation chain along the sole
+    when the foot is clearly longer than wide, a magic ring under the middle of it otherwise (always for a
+    part of a few rounds, such as an ear, which a chain would give two corners)."""
+    down = -(surf.V @ way)
+    top = down.max()
+    w = gauge.stitch_w_cm
+    slab = down > top - 2.0 * w
+    P = surf.V[slab] - surf.V[slab].mean(axis=0)
+    P = P - (P @ way)[:, None] * way
+    e1, e2, _ = np.linalg.svd(P, full_matrices=False)[2]
+    c = surf.V[slab].mean(axis=0)
+    X = surf.V - c
+    long, broad = np.ptp(P @ e1), np.ptp(P @ e2)
+    under = surf.vertex_normals() @ way < -0.3
+
+    def below(x: float) -> int:
+        """The vertex under the foot ``x`` cm along it from the middle."""
+        off = np.hypot(X @ e1 - x, X @ e2)
+        return int(np.argmin(np.where(under & slab, off, np.inf)))
+
+    mid = 0.5 * float((P @ e1).max() + (P @ e1).min())
+    out = [below(mid)]
+    if long > ratio * broad and long - broad > 2 * w and np.ptp(down) > 6 * gauge.stitch_h_cm:
+        half = 0.5 * (long - broad)
+        line = [below(x) for x in np.arange(mid - half, mid + half + 1e-9, 0.7 * surf.mean_edge())]
+        line = [v for i, v in enumerate(line) if i == 0 or v != line[i - 1]]
+        if len(line) >= 3:
+            out.append(oval_seed(surf, line))
+    return out
+
+
 def start_label(surf: Surface, seed: int, where) -> str:
     """How a start is named in the report."""
     if seed >= 0:
@@ -717,17 +816,17 @@ def _use_fabric(fabric):
 _targets: dict = {}  # this process's distance fields, by model, start point and gauge
 
 
-def _target(surf: Surface, seed: int, gauge: Gauge, hand: str) -> GeoTarget:
+def _target(surf: Surface, seed: int, gauge: Gauge, hand: str, rounds: str = "distance") -> GeoTarget:
     """The distance field for a job. Jobs for the same model come one after another, and each
     brings its own copy of it: keep the first, with everything already worked out on it."""
-    key = (surf.token, int(seed), gauge, hand)
+    key = (surf.token, int(seed), gauge, hand, rounds)
     if key not in _targets:
         same = next((t.surf for k, t in _targets.items() if k[0] == surf.token), None)
         if same is None:
             _targets.clear()  # another piece: forget the last one
         elif len(_targets) >= 12:
             _targets.pop(next(iter(_targets)))
-        _targets[key] = GeoTarget(same or surf, seed, gauge, hand)
+        _targets[key] = GeoTarget(same or surf, seed, gauge, hand, rounds)
     return _targets[key]
 
 
@@ -895,7 +994,7 @@ def _finish(results, sims, tried, surf, gauge, hand, where, extra_cost, *,
         best_even = min(even, key=lambda r: cost[id(r)])
         if cost[id(best_even)] <= 1.03 * cost[id(best_exact)]:
             best = best_even
-    target = _target(surf, best.seed, gauge, hand)
+    target = _target(surf, best.seed, gauge, hand, best.rounds)
     if shaping_budget and target.open and not best.plan.turns and not live.stopped():
         # an arm or a leg worked from its tip: where it bends (an ankle, an elbow) a crocheter adds
         # a pair of short rows on the outside of the bend. Without them, the fine-tuning below

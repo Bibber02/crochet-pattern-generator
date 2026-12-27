@@ -43,9 +43,13 @@ def test_body_comes_out_an_egg_not_a_potato(tmp_path):
     d = surface_distance(body.V, true)
     # cut and patched, the body kept stumps up to 8.6 mm high; made whole, it stays within a few mm
     assert d.max() < 0.45 and d.mean() < 0.1
-    # every part is still sewn on where it meets the body
+    # every part ends in a straight round, whose middle is where it meets the body: a crocheter's arm
+    # has a flat end, and the seam follows the body (a slanted end took rows of uneven shaping)
     for j in split.joins:
-        assert surface_distance(j.loop, split.pieces[j.parent].surf).max() < 0.05
+        middle = j.loop.mean(axis=0)
+        flat = np.linalg.svd(j.loop - middle, full_matrices=False)[2][2]
+        assert np.abs((j.loop - middle) @ flat).max() < 0.15
+        assert surface_distance(middle[None], split.pieces[j.parent].surf)[0] < 0.4
 
 
 def test_symmetric_model_gives_matching_left_and_right_parts(tmp_path):
@@ -116,5 +120,5 @@ def test_a_head_is_sewn_onto_the_neck_not_built_into_the_body(tmp_path):
     sign = 1 if head_piece.V[:, up].mean() > body.V[:, up].mean() else -1
     seam = float(np.mean(necks[0].loop[:, up] * sign))
     top = float((body.V[:, up] * sign).max())
-    assert top < seam + 0.5  # the body ends at the neck, not over the head
+    assert top < seam + 1.0  # the body ends at the neck (in a closed, rounded top), not over the head
     assert top > seam - 0.5  # and keeps the neck up to there
