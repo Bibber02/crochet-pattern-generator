@@ -116,8 +116,9 @@ def test_stop_keeps_the_closest_so_far(egg, monkeypatch):
 
     async def go():
         async with Client(mcp_server.server) as c:
+            # stopped right away: a fast computer makes a whole egg in three seconds
             await c.call_tool("open_model", {"model_path": str(egg), "length_cm": 5, "effort": "thorough",
-                                             "prepare": "none", "wait_seconds": 3})
+                                             "prepare": "none", "wait_seconds": 0})
             r = await c.call_tool("stop_generating", {})
             for _ in range(10):
                 if "Done" in _text(r):

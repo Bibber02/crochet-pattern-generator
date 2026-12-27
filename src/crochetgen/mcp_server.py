@@ -32,6 +32,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise ImportError('the MCP server needs the mcp package (version 2): pip install "crochetgen[mcp]"') from exc
 
+from . import live
 from .studio import EditError, Studio
 
 INSTRUCTIONS = """\
@@ -120,18 +121,14 @@ def _studio() -> Studio:
 
 
 def _run(job: _Job, kw: dict, session: dict | None) -> None:
-    from . import live
-
     def log(msg):
         job.log.append(str(msg).strip())
         del job.log[:-20]
 
     try:
-        watch = live.Watch()
-        job.watch = watch
-        with watch:
+        with job.watch:
             studio = Studio.open(log=log, **kw)
-        if watch.was_stopped:
+        if job.watch.was_stopped:
             studio.notes.insert(0, "the generator was stopped early: it kept the closest shapes it had found")
         if session is not None:
             job.resumed = studio.resume(session)
@@ -256,7 +253,8 @@ async def open_model(
                 path = saved_model
         if path is None or not path.is_file():
             raise ToolError(f"no model file at {model_path!r}: give the absolute path of a .stl, .obj, .glb, .gltf, .ply or .off file")
-        job = _Job(what=path.name)
+        # (the watch is there before the work starts, so a stop that comes right away is not lost)
+        job = _Job(what=path.name, watch=live.Watch())
         STATE.studio = None  # the toy that was open is replaced, not edited while the new one is made
         job.thread = threading.Thread(target=_run, args=(job, dict(path=path, **kw), session), name="crochetgen-job",
                                       daemon=True)
