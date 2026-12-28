@@ -73,6 +73,8 @@ class Wall:
         self.free = np.asarray(free)  # the stitches at the seam lie on it anyway
 
     def push(self, x: np.ndarray, grad: np.ndarray) -> float:
+        if not np.isfinite(x).all():  # a step that went too far: take it back
+            return np.inf
         _, k = self.tree.query(x)
         d = np.minimum(np.einsum("ij,ij->i", x - self.c[k], self.n[k]), 0.0)
         d[self.free] = 0.0

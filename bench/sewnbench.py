@@ -6,7 +6,7 @@ where its stitches and stuffing push it. It starts in the pose of the preview, s
 along a line, and can swing, is posed the way the picture shows.
 
     python bench/sewnbench.py teddy.ply 15 --leans 0,0.25
-    CROCHETGEN_TRIAL="slant sew apart lean=0.25" python bench/sewnbench.py teddy.ply 15 --leans 0.25
+    CROCHETGEN_TRIAL="wedge apart lean=0.25" python bench/sewnbench.py teddy.ply 15 --leans 0.25
 
 ``--leans``: how far the crocheter's single crochets lean back, in stitch widths (see ``simulate.FABRIC``).
 ``--save`` keeps the toys for drawing. The results are in ``sewn.md``."""
@@ -153,6 +153,9 @@ def main() -> None:
     res = make_3d(mesh=a.mesh, height_cm=a.height_cm, yarn_setup=YarnSetup(), prepare="some", colors=0, jobs=a.jobs)
     model, f = Surface(*res.finished.model), res.finished
     print(f"preview: {10 * f.mean_cm:.2f} mm, nine tenths within {10 * f.most_cm:.2f}")
+    if not getattr(res, "placements", None):
+        print("one piece: nothing to sew on")
+        return
     toys = {"preview": f.pieces}
     for lean in map(float, a.leans.split(",")):
         toys[lean] = toy = hold_up(model, sew(res, lean))
