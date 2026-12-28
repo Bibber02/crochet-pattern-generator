@@ -10,15 +10,11 @@ from PIL import Image, ImageDraw, ImageFilter
 from scipy import ndimage as ndi
 
 from crochetgen import drawing2d
-from crochetgen.chart2d import STYLES, Gauge, Yarn, _salience_distance, make_chart
+from crochetgen.chart2d import Gauge, Yarn, _salience_distance, make_chart
 from crochetgen.make2d import make_2d
 
 SKY, CREAM, RED, INK = (120, 190, 230), (250, 245, 232), (220, 40, 40), (5, 5, 5)
 G = Gauge(16, 16)
-
-
-def distance(a, b):
-    return _salience_distance(a, b, STYLES["drawing"].chroma_weight)
 
 
 def cartoon(size=800, width=14, ss=3) -> Image.Image:
@@ -44,7 +40,7 @@ def sorted_picture(chart, image):
     """The picture in the chart's colours, to measure the chart against."""
     rgb, px, soft = drawing2d.resample(image, chart.rows, chart.cols)
     return drawing2d.sort_drawing(rgb, px, soft, drawing2d.find_blends(rgb, soft, px),
-                                  [p.rgb for p in chart.palette], distance)
+                                  [p.rgb for p in chart.palette], _salience_distance)
 
 
 def colour(chart, rgb) -> int:
@@ -216,3 +212,33 @@ def test_report_says_how_the_lines_came_out(tmp_path):
     # runs of at least four stitches cannot keep steep lines: the report says so
     res = make_2d(path, "graphgan", cols=80, n_colors=6, min_run=4)
     assert res.chart.leaks and "because of the limits" in res.report
+
+
+def test_equal_eyes_come_out_equal():
+    im = Image.new("RGB", (900, 700), (90, 200, 220))
+    d = ImageDraw.Draw(im)
+    for x, y in ((250, 300), (613, 307)):  # (not a whole number of stitches apart)
+        d.ellipse([x - 47, y - 47, x + 47, y + 47], fill="white")
+        d.ellipse([x - 21, y - 21, x + 21, y + 21], fill="black")
+    chart = make_chart(np.asarray(im), Gauge(16, 16), cols=60, n_colors=3, style="drawing")
+    for rgb in ((255, 255, 255), (0, 0, 0)):
+        parts, n = ndi.label(chart.grid == colour(chart, rgb), np.ones((3, 3)))
+        one, two = (parts[box] > 0 for box in ndi.find_objects(parts))
+        assert n == 2 and one.shape == two.shape and (one == two).all()
+        assert (one == one[:, ::-1]).all() and (one == one[::-1]).all()  # and round
+
+
+@pytest.mark.parametrize("slope", [0.15, 0.4, 0.75, 1.0, 1.8])
+def test_sloping_lines_are_one_stitch_wide(slope):
+    im = Image.new("RGB", (1600, 1600), (240, 235, 225))
+    d = ImageDraw.Draw(im)
+    dx, dy = np.array([1, slope]) / np.hypot(1, slope) * 620
+    d.line([(800 - dx, 800 - dy), (800 + dx, 800 + dy)], fill=(10, 10, 15), width=36)
+    chart = make_chart(np.asarray(im.resize((800, 800), Image.Resampling.BOX)), Gauge(16, 16), cols=50, n_colors=2)
+    line = chart.grid == colour(chart, (10, 10, 15))
+    assert ndi.label(line, np.ones((3, 3)))[1] == 1  # whole ...
+    across = line.sum(axis=0) if slope > 1 else line.sum(axis=1)
+    along = line.sum(axis=1) if slope > 1 else line.sum(axis=0)
+    assert set(along[along > 0].tolist()) == {1}  # ... never thicker in the direction it runs ...
+    runs = across[across > 0][1:-1]
+    assert runs.max() - runs.min() <= 1  # ... and in even steps

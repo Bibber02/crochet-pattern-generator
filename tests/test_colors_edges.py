@@ -71,15 +71,9 @@ def test_near_blacks_are_not_two_colours():
     assert np.linalg.norm(out - lab_orange, axis=1).min() < 0.02  # orange kept, not a second black
 
 
-def test_photo_style_places_colours_by_cell_average():
-    img = card()
-    photo = make_chart(img, Gauge(16, 16), cols=60, n_colors=6, style="photo", min_patch=1)
-    lab = np.array([rgb8_to_oklab(np.array(p.rgb)) for p in photo.palette])
-    nearest = np.linalg.norm(photo.target_lab[..., None, :] - lab, axis=-1).argmin(-1)
-    # soft: each stitch is its average colour (up to rounding of the yarn colours to RGB)
-    assert (photo.grid == nearest).mean() > 0.99
+def test_unknown_picture_style():
     with pytest.raises(ValueError):
-        make_chart(img, Gauge(16, 16), cols=10, style="cartoonish")
+        make_chart(card(), Gauge(16, 16), cols=10, style="cartoonish")
 
 
 # ------------------------------------------------------------------ smooth edges
@@ -163,7 +157,7 @@ def test_cli_style_and_smooth_edges(tmp_path):
     assert main(["chart", str(img), "--stitches", "30", "--colors", "5", "--style", "photo",
                  "--smooth-edges", "--no-pdf", "--out", str(out)]) == 0
     report = (out / "report.txt").read_text()
-    assert "Picture style: photo" in report and "Smooth edges:" in report
+    assert "Picture type: photo" in report and "Smooth edges:" in report
 
 
 # ------------------------------------------------------------------ outlines (drawing style)

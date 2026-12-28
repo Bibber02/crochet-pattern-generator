@@ -112,7 +112,8 @@ def test_gather_2d_picture_style_and_smooth_edges(win):
     win.kind_flat.setChecked(True)
     win.picture.setText("/x/card.png")
     win.technique.setCurrentIndex(0)  # graphgan
-    win.style2d.setCurrentIndex(1)
+    assert jobs.STYLES[win.style2d.currentText()] == "auto"  # unless told, the program looks itself
+    win.style2d.setCurrentText("Photo or painting")
     win.smooth2d.setChecked(True)
     (fn, s), problem = win.gather()
     assert problem is None and fn is jobs.run_2d

@@ -19,7 +19,8 @@ TECHNIQUES = {
     "Tapestry in the round (hats, baskets)": "tapestry-round",
     "Filet (lace picture, one colour)": "filet",
 }
-STYLES = {"Drawing, cartoon or logo": "drawing", "Photo or painting": "photo"}
+STYLES = {"See for itself (recommended)": "auto", "Drawing, cartoon or logo": "drawing",
+          "Photo or painting": "photo"}
 EFFORTS = {"Quick (about a minute)": "quick", "Normal (a minute or two)": "normal",
            "Thorough (a few minutes)": "thorough"}
 STITCH_SIZES = {"Medium (recommended)": "medium", "Small: closer to the model, more work": "small",
@@ -56,7 +57,7 @@ class Settings2D:
     gauge: tuple[float, float] | None = None  # stitches, rows per 10 cm; None = the technique's default
     terms: str = "US"
     hand: str = "right"
-    style: str = "drawing"  # or "photo": see chart2d.PictureStyle
+    style: str = "auto"  # or "drawing", "photo": see style2d
     smooth_edges: bool = False  # graphgan only: hdc rows with dc and sc along outlines
     yarn: object = None  # yarn.YarnSetup: yarn, hook and amounts; None = the old gauge defaults
     my_colors: list[tuple[str, str]] | None = None  # (name, #rrggbb) of the crocheter's yarns

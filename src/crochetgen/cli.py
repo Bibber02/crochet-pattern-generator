@@ -49,9 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--gauge", help="stitches x rows per 10 cm from your swatch, e.g. 16x18 (C2C: tiles)")
     g.add_argument("--colors", type=int, default=6, help="number of colours (with --yarns: how many to pick)")
     g.add_argument("--yarns", type=Path, help="text file, one yarn per line: 'Name #rrggbb'")
-    g.add_argument("--style", choices=["drawing", "photo"], default="drawing",
-                   help="drawing (default): keep every distinct colour, even lines with the colours inside; "
-                        "photo: colours follow the shading, soft edges")
+    g.add_argument("--style", choices=["auto", "drawing", "photo"], default="auto",
+                   help="drawing: keep every distinct colour, even lines with the colours inside; photo: shading "
+                        "in clean areas of colour; auto (default): see which of the two the picture is")
     g.add_argument("--smooth-edges", action="store_true",
                    help="graphgan: rows of hdc with taller dc and shorter sc along outlines")
     g.add_argument("--min-patch", type=int, default=2, help="merge colour patches smaller than this")

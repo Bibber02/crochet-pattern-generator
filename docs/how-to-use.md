@@ -39,7 +39,7 @@ you. Click a step's title to open it. The app follows your computer's light or d
 **2. Your picture** or **Your model**
 - **Picture** or **Model**: click **Browse…** and pick the file. A small preview of a picture
   appears under it. For amigurumi, choose **Start from** *3D model file* or *Simple shape* first.
-  3D models can be 3D models can be
+  3D models can be
   `.stl`, `.obj`, `.ply`, `.glb` or `.gltf`. Many free models are on sites like
   Thingiverse or Printables. For amigurumi you can also pick a **simple shape**
   (a ball, an egg, a cone…).
@@ -51,16 +51,18 @@ you. Click a step's title to open it. The app follows your computer's light or d
 - **Technique** (flat patterns): how the picture is crocheted. *Graphgan* has one
   square per stitch. *Corner to corner* is worked in small tiles from one corner.
   *Tapestry* carries the other colours inside the stitches. *Filet* is lace in one
-  colour.
+  colour: the dark parts of a photo, or the lines of a drawing, become filled squares.
 - **Size**: how wide the blanket, or how tall the toy, will be in centimetres.
 - **Colours**: the most yarn colours to use. For 3D models, *As in the model* uses
   the model's own colours if it has any.
-- **Picture type** (pictures): *Drawing, cartoon or logo* gives every clearly
-  different colour its own yarn, even a small one like a red cape or an eye, draws lines
+- **Picture type** (pictures): a drawing and a photo are turned into stitches in different
+  ways. With *See for itself* the app looks at the picture and chooses; the report says which
+  it took. If that is not the right one, choose it here. *Drawing, cartoon or logo* gives every
+  clearly different colour its own yarn, even a small one like a red cape or an eye, draws lines
   evenly and keeps every colour inside its lines. The report tells how wide the lines are:
   when they come out much thicker than in the picture, or are left out because the chart is
-  too small for them, a bigger piece or thinner yarn helps. *Photo or painting* spends the
-  colours on shading instead and keeps soft edges soft. If a colour you expected is missing,
+  too small for them, a bigger piece or thinner yarn helps. *Photo or painting* follows the
+  shading, in clean areas that are pleasant to work. If a colour you expected is missing,
   try one more colour.
 - **Edges** (graphgan only): *Smooth the edges* works the
   rows in half double crochet (hdc). Along outlines, some stitches become a double

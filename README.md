@@ -28,7 +28,7 @@ No command line needed.
 
 - Grid sized from your gauge, so the finished piece keeps the picture's proportions even
   though stitches are not square
-- Each cell takes the picture's true average colour (averaged in linear light)
+- Colours are averaged in linear light, so edges don't come out too dark
 - Colours chosen in OKLab (a colour space matched to the eye), with mixed edge cells
   down-weighted so no yarn is wasted on in-between blend colours
 - Or pick the best N colours from your own yarn list (`examples/yarns.txt`)
@@ -279,28 +279,55 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   has blends where the lines were. So drawings are first sorted into yarn colours at the
   picture's own sharpness, and only then turned into stitches:
   1. Soft pixels along an edge are no colour of their own; each goes to the side it is closest
-     to. Yarn colours are chosen without them
+     to. Yarn colours are chosen without them. Neighbouring areas with no edge between them that
+     are only shades of one thing are joined, so a shaded cloud is one area and not stripes
   2. The colour the lines are drawn in is found (most of it is in long narrow strokes), and
      both edges of every line move a little, in or out, so the line is a whole number of
-     stitches wide. Lines thinner than a stitch are drawn one stitch wide along their middle.
-     Nothing is redrawn, so lines and tips stay where the picture has them
-  3. Each stitch takes the colour that fills most of it. Close calls go to the calmer edge,
-     but never when that would break a line, split an area or open a gap
-  4. Two stitches with a line between them in the picture never touch in the chart. The report
+     stitches wide, measured along the rows or columns it crosses: a sloping line is then
+     as thick as a level one. Lines thinner than a stitch are drawn one stitch wide along
+     their middle
+  3. Small details (an eye, a nostril, a button) move by up to half a stitch to where they fit
+     the stitches best, so a round eye stays round and a pair of eyes comes out equal. Fonts do
+     the same with letters ("hinting")
+  4. Each stitch takes the colour that fills most of its middle. Lines lose the stitches they
+     don't need (thinning that keeps every line whole), and a stitch or two that stick out at
+     the top of a bend go, unless the picture clearly has them
+  5. Two stitches with a line between them in the picture never touch in the chart. The report
      says so, or counts the places where a limit on colours per row made it impossible
-  5. On a chart so small that lines would cover the picture, they are left out and the colours
+  6. On a chart so small that lines would cover the picture, they are left out and the colours
      meet, except in a line drawing, which is nothing but lines
+- **Photos: all stitches together** (`crochetgen/shade2d.py`). Giving every stitch the yarn
+  nearest to its own average turns every small change into loose stitches, and choosing yarns by how
+  much they cover gives shades of the background. Instead:
+  1. Colours are compared the way the eye does. Big areas count less per stitch than small
+     ones, a colour unlike all others counts more, and in a picture that is nearly all one
+     hue, small differences in hue count more. So a tabby cat keeps its green eyes
+  2. A stitch is judged by all of its part of the picture, not only by the average. So a stitch on
+     an edge takes one of the two sides and not a third colour halfway
+  3. Every border between two yarns has a small price, lower where the picture has an edge, and
+     the best trade between the right colours and few borders is found for the whole chart at
+     once. On twelve test charts of photos that takes a quarter fewer colour changes. Measured
+     stitch by stitch the colours are a little further off (delta E 4.5 instead of 3.7): the price of clean
+     areas, and of a yarn for the small things people look at first
+- **Drawing or photo?** With `--style auto` (the default) the program sees that itself
+  (`crochetgen/style2d.py`): in a photo most places where the colour changes have only a slight
+  change, in a drawing most have a sharp one. The report says what it saw; `--style drawing`
+  or `--style photo` decides it yourself
+- **Limits per row** (`crochetgen/rows2d.py`): when tapestry allows at most three colours in
+  a row, all rows are solved together, and a stripe that is not in the picture counts as a
+  mistake. Each row on its own, as before, gave a chart full of stripes
+- **Filet** of a drawing with dark lines is line art: whole, even lines of filled squares,
+  instead of one dark shape. Other pictures are split into dark and light as before
 - **Where this comes from.** Giving whole areas to the output pixels and keeping which areas
   touch: Chen & Peng, [Topology-Preserving Downsampling of Binary
   Images](https://arxiv.org/abs/2407.17786). Keeping thin features connected: Kopf et al.,
   [Content-Adaptive Image
   Downscaling](https://johanneskopf.de/publications/downscaling/paper/downscaling.pdf).
-  Widening thin lines before shrinking: [PixelOE](https://github.com/KohakuBlueleaf/PixelOE).
-  Trading the right colour for a calmer edge is the Potts model (Boykov et al., [Fast
-  Approximate Energy Minimization via Graph
-  Cuts](https://www.csd.uwo.ca/~yboykov/Papers/pami01.pdf)), here solved stitch by stitch
-- **Two picture styles**, `--style drawing` (default; as above) and `--style photo` (colours
-  follow the shading, each stitch takes its average colour)
+  Lines and curves with even steps: Inglis, Vogel & Kaplan, [Rasterizing and Antialiasing Vector Line
+  Art in the Pixel Art Style](https://diglib.eg.org/handle/10.2312/14944).
+  Trading the right colours for few borders on a photo is the Potts model, solved with belief
+  propagation: Felzenszwalb & Huttenlocher, [Efficient Belief Propagation for Early
+  Vision](https://doi.org/10.1007/s11263-006-7899-4)
 - **Smooth edges** for graphgan, `--smooth-edges`: rows of hdc where some stitches along
   outlines are dc (a third of a row taller) or sc (a third shorter), so colour boundaries
   can sit between rows, as in the wave stitch. Each column's boundaries stay within a
@@ -310,7 +337,7 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
   the report gives how much closer the outline gets (`crochetgen/edges2d.py`)
 
 ```
-crochetgen chart card.jpg --stitches 60 --colors 6 --style drawing --smooth-edges --out out/
+crochetgen chart card.jpg --stitches 60 --colors 6 --smooth-edges --out out/
 ```
 
 ## 3D: a critical review (v0.12)
@@ -510,6 +537,9 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `color.py` | OKLab colour maths, delta E, k-means |
 | `chart2d.py` | Picture to colour chart: sizing, colour choice, cleanup, accuracy |
 | `drawing2d.py` | Drawings to stitches: colours inside the lines, even lines |
+| `shade2d.py` | Photos to stitches: shading in clean areas of colour |
+| `style2d.py` | Sees whether a picture is a drawing or a photo |
+| `rows2d.py` | At most so many colours or colour changes per row |
 | `patterns2d.py` | Graphgan and C2C instructions from a chart |
 | `render.py` | Chart PNG and SVG |
 | `make2d.py` | Picture to all output files in one call, yarn amounts, report |

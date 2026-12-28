@@ -332,11 +332,12 @@ class MainWindow(QMainWindow):
         f.addRow("Colours", self.colors2d)
         self.style2d = QComboBox()
         self.style2d.addItems(list(jobs.STYLES))
-        self.style2d.setToolTip("Drawing: every clearly different colour gets a yarn and stays inside the lines.\\n"
-                                "Photo: colours follow the shading and edges stay soft.")
+        self.style2d.setToolTip("Drawing: every clearly different colour gets a yarn and stays inside the lines.\n"
+                                "Photo: the shading becomes clean areas of colour.\n"
+                                "The report says which of the two the program saw.")
         f.addRow("Picture type", self.style2d)
         self.smooth2d = QCheckBox("Smooth the edges")
-        self.smooth2d.setToolTip("Rows of hdc; along outlines some stitches are dc (taller) or sc (shorter)\\n"
+        self.smooth2d.setToolTip("Rows of hdc; along outlines some stitches are dc (taller) or sc (shorter)\n"
                                  "so curves and slopes look less like stairs. The chart marks them.")
         f.addRow("Edges", self.smooth2d)
         self._form2d = f
@@ -405,8 +406,8 @@ class MainWindow(QMainWindow):
         f.addRow("Colours", self.colors3d)
         self.prepare3d = QComboBox()
         self.prepare3d.addItems(list(jobs.PREPARE))
-        self.prepare3d.setToolTip("Before the pattern is made, the model is rebuilt the way it will be crocheted:\\n"
-                                  "loose parts joined, parts too thin to crochet made fuller, tiny details\\n"
+        self.prepare3d.setToolTip("Before the pattern is made, the model is rebuilt the way it will be crocheted:\n"
+                                  "loose parts joined, parts too thin to crochet made fuller, tiny details\n"
                                   "smoothed, and legs, tail and ears found as separate pieces. You see it first.")
         f.addRow("Prepare", self.prepare3d)
         self.src_model.toggled.connect(self.prepare3d.setEnabled)
@@ -501,9 +502,9 @@ class MainWindow(QMainWindow):
                 and not self.own_swatch.isChecked())
         self.stitch_size.setEnabled(free)
         self.stitch_size.setToolTip(
-            "Smaller stitches follow the model more closely, above all its thin parts, but there are more\\n"
+            "Smaller stitches follow the model more closely, above all its thin parts, but there are more\n"
             "of them to make. The yarn and hook are recommended to match." if free else
-            "Your yarn, hook or swatch decides the stitch size. Set the yarn thickness and the hook\\n"
+            "Your yarn, hook or swatch decides the stitch size. Set the yarn thickness and the hook\n"
             "to 'Recommend for me' to choose it here.")
 
     def _colors_box(self) -> QWidget:
@@ -918,7 +919,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- remembering settings
     def _widgets(self):
         return {"technique": self.technique, "width2d": self.width2d, "colors2d": self.colors2d,
-                "style2d": self.style2d, "smooth2d": self.smooth2d,
+                "picture_type": self.style2d, "smooth2d": self.smooth2d,
                 "height3d": self.height3d, "effort": self.effort, "stitch_size": self.stitch_size, "prepare3d": self.prepare3d, "terms": self.terms, "hand": self.hand,
                 "short_rows": self.short_rows, "stuffing": self.stuffing, "st": self.st, "rw": self.rw,
                 "own_swatch": self.own_swatch, "colors3d": self.colors3d,

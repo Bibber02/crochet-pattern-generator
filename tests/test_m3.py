@@ -1,11 +1,12 @@
 import re
 
 import numpy as np
+import pytest
 from PIL import Image, ImageDraw
 
 from crochetgen import check, errors, parse, write
 from crochetgen.chart2d import Gauge, limit_row_changes, make_chart, make_filet_chart, otsu_threshold
-from crochetgen.color import rgb8_to_oklab
+from crochetgen.color import rgb8_to_eye
 from crochetgen.make2d import YarnUse, make_2d
 from crochetgen.pattern import RowKind
 from crochetgen.patterns2d import (Hand, check_filet, filet_rows, filet_text, tapestry_pattern,
@@ -55,10 +56,32 @@ def test_lean_correction_shifts_each_round():
 
 def test_limit_row_changes():
     rng = np.random.default_rng(0)
-    pal = np.array([rgb8_to_oklab(np.array(c)) for c in [(255, 255, 255), (0, 0, 0), (200, 0, 0)]])
+    pal = rgb8_to_eye(np.array([(255, 255, 255), (0, 0, 0), (200, 0, 0)], dtype=np.uint8))
     grid = rng.integers(0, 3, size=(6, 40))
-    out = limit_row_changes(grid, pal, pal[grid], 5)
+    out = limit_row_changes(grid, pal, 5)
     assert ((out[:, 1:] != out[:, :-1]).sum(axis=1) <= 5).all()
+
+
+def test_filet_of_a_drawing_is_line_art():
+    # grey and dark blue are both dark: without its lines this would be one filled shape
+    im = Image.new("RGB", (400, 400), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse([40, 40, 360, 360], fill=(120, 120, 125), outline="black", width=12)
+    d.ellipse([140, 140, 260, 260], fill=(60, 80, 150), outline="black", width=12)
+    filled = make_filet_chart(np.asarray(im), Gauge(4, 4), cols=40).letters() == "X"
+    assert not filled[20, 20] and not filled[20, 8]  # both shapes are open ...
+    from scipy import ndimage as ndi
+
+    assert ndi.label(filled, np.ones((3, 3)))[1] == 2  # ... inside two whole rings
+    assert ndi.label(~filled)[1] == 3
+    shadow = make_filet_chart(np.asarray(im), Gauge(4, 4), cols=40, style="photo").letters() == "X"
+    assert shadow[20, 20] and shadow[20, 8]
+
+
+@pytest.mark.parametrize("cols", [8, 30])
+def test_filet_of_a_picture_without_lines_is_dark_and_light(cols):
+    letters = make_filet_chart(scene(), Gauge(4, 4), cols=cols).letters()
+    assert (letters[0] == "O").all() and (letters[-1] == "X").all()  # the sky open, the grass filled
 
 
 def test_otsu_splits_two_groups():
