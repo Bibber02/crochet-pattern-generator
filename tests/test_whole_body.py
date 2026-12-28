@@ -68,6 +68,30 @@ def test_symmetric_model_gives_matching_left_and_right_parts(tmp_path):
     assert np.isclose(sides[0], sides[1]) and np.isclose(sides[2], sides[3])
 
 
+def test_front_legs_end_at_the_body_and_the_head_stays(tmp_path):
+    """An animal on four legs, its head above the front ones. The head was taken for the upper end of the front
+    legs: they ran up through it, and it was wiped off the body."""
+    body, head = trimesh.creation.icosphere(subdivisions=3), trimesh.creation.icosphere(subdivisions=3)
+    body.apply_scale([3.2, 4.4, 3.2])
+    head.apply_scale(2.5)
+    head.apply_translation([0, -4.7, 2.2])
+    legs = [_limb([x, y, -1.6], [x, y, -5.2], 1.2) for x in (-1.9, 1.9) for y in (-2.4, 2.5)]
+    nose = _limb([0, -6.5, 1.8], [0, -8.4, -2.5], 0.8)
+    path = tmp_path / "animal.stl"
+    trimesh.util.concatenate([body, head, nose, *legs]).export(path)
+    g = Gauge(20, 22)
+    P = prepare(path, g, height_cm=11.1, smooth="some")
+    split = find_pieces(P, g)
+    made = [(p, next(j for j in split.joins if j.child == i)) for i, p in enumerate(split.pieces)
+            if p.label.startswith("leg")]
+    assert len(made) == 4
+    long = [j.child_level for _, j in made]
+    assert max(long) < 1.3 * min(long)
+    assert len({j.parent for _, j in made}) == 1 and split.pieces[made[0][1].parent].label == "body"
+    top = (np.array([[0, -4.7, 4.7]]) - P.transform[0]) * P.transform[1]
+    assert min(surface_distance(top, p.surf)[0] for p in split.pieces) < 0.4
+
+
 def test_lopsided_model_is_left_as_it_is():
     from crochetgen.prepare3d import Grid, symmetrize
 
