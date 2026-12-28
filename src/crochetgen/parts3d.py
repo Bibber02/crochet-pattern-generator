@@ -39,6 +39,7 @@ LEAST_LONG = 1.2  # stitch heights: and one that sticks out less than this
 DEEP = 1.3  # of a limb's radius: this deep in the body, its middle line no longer shows outside
 BIG = 0.8  # of the body's thickness: the ball for finding a limb that has grown together with it
 WIDE = 1.35  # of its radius: the part of the body it disturbs
+FAT = 1.1  # of a limb's radius: its own end, grown together with the body, is thinner than this
 TOUCH = 0.3  # of a limb's radius: this close to the body it has arrived there
 
 
@@ -116,6 +117,7 @@ class Axis:
     level: float  # distance from the tip, along the surface
     long: float  # and through its middle
     ridge: float = 0.0  # how far it goes on, grown together with the body
+    under: bool = False  # it points at something thicker than itself: a front leg, under the head
 
 
 def find_limbs(surf: Surface, grid, gauge: Gauge) -> list[Limb]:
@@ -196,10 +198,15 @@ def _ridges(grid, limbs: list[Limb]) -> np.ndarray:
     return np.isin(lab, mine[mine > 0])
 
 
-def _toward_ridge(a: Axis, P: np.ndarray, cube: float) -> Axis:
+def _toward_ridge(a: Axis, P: np.ndarray, thick: np.ndarray, cube: float) -> Axis:
     """Turn the limb's axis to run through the middle of the part of the limb that has grown together with
-    the body (``P``: points in it, one for every ``cube`` cm3), when there is one."""
-    first = a.way
+    the body (``P``: points in it, one for every ``cube`` cm3, and how far each is from its surface), when
+    there is one."""
+    r = FAT * a.radius
+    fat = np.zeros(len(P), dtype=bool)
+    if (thick > r).any():
+        fat = cKDTree(P[thick > r]).query(P, distance_upper_bound=1.2 * r)[0] < 1.2 * r
+    first, alone = a.way, a
     for _ in range(3):
         t = (P - a.end) @ a.way
         off = np.linalg.norm(P - a.end - t[:, None] * a.way, axis=1)
@@ -217,6 +224,8 @@ def _toward_ridge(a: Axis, P: np.ndarray, cube: float) -> Axis:
             break
         far = (n + 2) * 0.25 * a.radius
         on &= t < far
+        if fat[on].any():  # it runs on into something thicker than the limb: the head, above a front leg
+            return replace(alone, under=True)
         c = P[on][t[on] > 0.5 * far].mean(axis=0)
         way = (c - a.end) / np.linalg.norm(c - a.end)
         if way @ first < 0.75:
@@ -263,19 +272,24 @@ def trunk(surf: Surface, grid, limbs: list[Limb], gauge: Gauge, mirror=None) -> 
     # lies along the body, its whole upper end. Follow the limb's middle on into the body until it is
     # well inside, and lay the surface again over everything a bit wider than the limb around that line.
     free = np.zeros(len(V), dtype=bool)
-    grown = grid.origin + (np.argwhere(_ridges(grid, limbs) & ~gone) + 0.5) * grid.pitch
+    ridges = _ridges(grid, limbs)
+    at = np.argwhere(ridges & ~gone)
+    grown, thick = grid.origin + (at + 0.5) * grid.pitch, _edt(ridges, grid.pitch)[tuple(at.T)]
     for l in limbs:
         d = cKDTree(grid.origin + (np.argwhere(l.cubes) + 0.5) * grid.pitch).query(V)[0]
         free |= d < 0.35 * l.ball
         a = _axis(surf, l, rough, gauge)
         if a is None:
             continue
-        a = _toward_ridge(a, grown, grid.pitch ** 3)
+        a = _toward_ridge(a, grown, thick, grid.pitch ** 3)
         l.way, l.ridge = (a.way, a.ridge) if a.ridge else (None, 0.0)
         s = np.arange(0, 8 * a.radius, 0.2 * a.radius)
         line = a.end + s[:, None] * a.way
-        deep = np.flatnonzero(_height_over(line, rough) < -DEEP * a.radius)
-        far = max(s[deep[0]] if len(deep) else s[-1], a.ridge)
+        over = _height_over(line, rough)
+        deep = np.flatnonzero(over < -DEEP * a.radius)
+        # never that deep: all the way, but not out of the body again and through the head
+        last = deep[0] if len(deep) else int(over.argmin()) if a.under else -1
+        far = max(s[last], a.ridge)
         t = np.clip((V - a.end) @ a.way, -0.5 * a.radius, far)
         free |= np.linalg.norm(V - a.end - t[:, None] * a.way, axis=1) < WIDE * a.radius + 0.5 * w
     if mirror is not None:  # the same on both sides
