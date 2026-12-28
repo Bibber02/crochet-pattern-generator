@@ -36,6 +36,7 @@ from .geodesic3d import (GeoPlan, GeoResult, GeoTarget, _fmt, _sim_path, _target
 from .mesh3d import Surface, loop_length, project_on_loop, resample_loop
 from .pattern import ShortRows
 from .rounds import GOLDEN, plan_round
+from .simulate import FABRIC
 from .stitches import Terms
 
 HOLE = 0.35  # the last round is pulled shut to a ring about this many stitch widths in radius
@@ -312,10 +313,11 @@ def write_rounds(target: GeoTarget, levels: np.ndarray, counts: list[int], drift
     points = [_at(loops[0], s)]
     keys: list[list[str]] = []
     last = np.zeros(0)
+    lean = FABRIC.get("lean", 0.0)
     oval = Oval.of(chain) if chain >= 3 else None
     for i in range(1, len(counts)):
         go = _flow(loops[i - 1], loops[i])
-        s = go(s)
+        s = go(s) - lean / counts[i]  # the new stitches sit a little behind those below
         n = counts[i]
         row = oval.next_round(n) if oval is not None and levels[i] < max(target.chain_cm, 4 * levels[0]) else None
         if row is None:
@@ -528,6 +530,17 @@ def _turned(target: GeoTarget) -> float:
     return float(np.arccos(np.clip(way @ way.T, -1, 1)).max())
 
 
+def _slanted_end(target: GeoTarget) -> float:
+    """How far the open end of a part is from square to it (radians)."""
+    if not target.open:
+        return 0.0
+    P = resample_loop(target.loop(target.D), 48)
+    n = np.linalg.svd(P - P.mean(axis=0))[2][2]
+    c = np.array([resample_loop(target.loop(lv), 32).mean(axis=0) for lv in np.linspace(0.3, 0.9, 10) * target.D])
+    way = np.linalg.svd(c - c.mean(axis=0))[2][0]
+    return float(np.arccos(np.clip(abs(n @ way), 0, 1)))
+
+
 def _grow_job(args):
     """Worker: one start, one way to lay the rounds. Returns the result, its ``cost`` and whether the piece
     bends enough for short rows from this start; None when the rounds split or do not bend after all."""
@@ -542,7 +555,7 @@ def _grow_job(args):
         return None
     r.gauge = gauge
     c = cost(r, surf)
-    bends = not bend[0] and _turned(t) > TURNED and bool(
+    bends = not bend[0] and (_turned(t) > TURNED or _slanted_end(t) > 0.25) and bool(
         _markers(t, Wanted.first(t, kw["target_strain"]), multiple=multiple, bend=2.0 if t.open else 1.0))
     r.target = None  # the caller has the surface; keep the result small
     live.flush()

@@ -48,6 +48,7 @@ class Piece:
     cap: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # vertices of its sewing end
     label: str = ""
     uncapped: tuple | None = field(default=None, repr=False)  # (vertices, faces, end loop) before the cap
+    way: np.ndarray | None = None  # the direction it goes on in, when its end is cut on a slant
 
 
 @dataclass
@@ -460,11 +461,12 @@ def end_gap(p: Piece, onto: tuple[np.ndarray, np.ndarray]) -> float:
 
     V, F, loop = p.uncapped
     P = V[loop]
-    way = _outward(P, V)
+    face = _outward(P, V)
+    way = face if p.way is None else p.way
     by = 0.0
     for _ in range(4):
         _, at, _ = to_mesh(P + by * way, *onto, k=12)
-        by += float(((at - P) @ way).mean()) - by
+        by = float(((at - P) @ face).mean()) / float(face @ way)
     return by
 
 
@@ -480,6 +482,8 @@ def way_out(p: Piece) -> np.ndarray | None:
     """The direction out of the open end of a part, or None when it has none."""
     if p.uncapped is None or p.surf.opening is None:
         return None
+    if p.way is not None:
+        return p.way
     V, _, loop = p.uncapped
     return _outward(V[loop], V)
 
@@ -487,15 +491,15 @@ def way_out(p: Piece) -> np.ndarray | None:
 def set_length(p: Piece, level: float, by: float) -> None:
     """Make a part that is left open ``by`` cm longer or shorter at its sewing end, which was
     ``level`` cm along the surface from its tip."""
-    if p.uncapped is None or p.tip is None:
-        return
+    if p.uncapped is None or p.tip is None or (p.way is not None and by <= 0):
+        return  # (a slanted end is not cut back: the lines of equal distance from the tip do not follow it)
     old = p.surf
     V, F = old.V, old.F
     if by > 0:
         V, F, loop = p.uncapped
         detail = old.mean_edge()
         k, m, n = max(1, int(round(by / detail))), len(loop), len(V)
-        way = _outward(V[loop], V)
+        way = _outward(V[loop], V) if p.way is None else p.way
         rings = [loop] + [np.arange(n + j * m, n + (j + 1) * m) for j in range(k)]
         faces = [F]
         for a, b in zip(rings[:-1], rings[1:]):
@@ -506,7 +510,9 @@ def set_length(p: Piece, level: float, by: float) -> None:
     p.surf = Surface(V, F, warnings=old.warnings, paint=old.paint)
     phi = p.surf.geodesic(p.tip)
     p.surf.opening = level + by
-    p.surf.hidden = (phi[p.surf.F] >= p.surf.opening - 1e-9).all(axis=1)
+    p.surf.hidden = np.zeros(len(p.surf.F), dtype=bool)
+    if p.way is None:
+        p.surf.hidden = (phi[p.surf.F] >= p.surf.opening - 1e-9).all(axis=1)
     closing = np.zeros(len(p.surf.V), dtype=bool)
     closing[p.cap] = True
     p.surf.hidden |= closing[p.surf.F].all(axis=1)
@@ -708,8 +714,9 @@ def mirror_pairs(split: Split, axis: int, plane: float, gauge: Gauge, *, log=Non
         if src.uncapped is not None:
             uV, uF, ul = src.uncapped
             uncapped = (flip(uV), uF[:, ::-1].copy(), ul[::-1].copy())
+        way = None if src.way is None else np.where(np.arange(3) == axis, -src.way, src.way)
         split.pieces[other] = Piece(new, src.tip, cap=src.cap.copy(), label=split.pieces[other].label,
-                                    uncapped=uncapped)
+                                    uncapped=uncapped, way=way)
         jo = join_of[other]
         jo.loop, jo.child_level = flip(jk.loop)[::-1].copy(), jk.child_level
         done.update((keep, other))

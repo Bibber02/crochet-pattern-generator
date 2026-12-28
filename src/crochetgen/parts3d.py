@@ -29,6 +29,7 @@ from scipy import ndimage as ndi
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from . import trial
 from .chart2d import Gauge
 from .mesh3d import Surface, loop_length, resample_loop
 from .pieces3d import (BUMP, BUMP_ROUNDS, Join, Piece, Split, _boundary_loop, _label, cap, cut_surface, find_neck, genus,
@@ -40,6 +41,7 @@ DEEP = 1.3  # of a limb's radius: this deep in the body, its middle line no long
 BIG = 0.8  # of the body's thickness: the ball for finding a limb that has grown together with it
 WIDE = 1.35  # of its radius: the part of the body it disturbs
 TOUCH = 0.3  # of a limb's radius: this close to the body it has arrived there
+SLANT = 0.87 if trial.SLANT else 0.0  # radians: a limb that meets the body at an angle ends that much on a slant at most (0: straight)
 
 
 # ------------------------------------------------------------------ smooth surfaces
@@ -301,18 +303,41 @@ def _height_over(P: np.ndarray, body: Surface) -> np.ndarray:
     return np.where(d < 1.5 * detail, along, np.where(along < 0, -d, d))
 
 
+def _slanted(way: np.ndarray, a: Axis, body: Surface, most: float) -> tuple[np.ndarray, float]:
+    """The direction the end of a limb faces when it is cut along the surface it is sewn onto, turned away
+    from its axis by ``most`` radians at most, and that angle. A straight tube that is sewn on by its open
+    end sticks straight out; only an end that is cut on a slant lets it lie at the model's angle."""
+    line = a.end + np.linspace(0, 6 * a.radius, 61)[:, None] * way
+    over = _height_over(line, body)
+    at = line[int(np.argmax(over <= 0))] if (over <= 0).any() else line[int(np.argmin(over))]
+    tree, N, _ = body._cache["tree"]
+    near = tree.query_ball_point(at, 1.5 * a.radius) or [int(tree.query(at)[1])]
+    n = -N[near].mean(axis=0)
+    n /= max(np.linalg.norm(n), 1e-9)
+    c = float(np.clip(n @ way, -1, 1))
+    side = n - c * way
+    if np.linalg.norm(side) < 1e-6:
+        return way, 0.0
+    side /= np.linalg.norm(side)
+    turn = min(float(np.arccos(c)), most, float(np.arctan(0.5 * a.long / a.radius)))
+    return np.cos(turn) * way + np.sin(turn) * side, turn
+
+
 def limb_piece(surf: Surface, limb: Limb, body: Surface, gauge: Gauge) -> tuple[Piece, Join] | None:
-    """The limb as a tube from its tip to a straight end where its middle meets ``body``."""
+    """The limb as a tube from its tip to its end, where its middle meets ``body``: straight across, or
+    (``SLANT``) along the body's surface there."""
     h, w = gauge.stitch_h_cm, gauge.stitch_w_cm
     a = _axis(surf, limb, body, gauge)
     if a is None:
         return None
     way, r = a.way if limb.way is None else limb.way, a.radius
+    face, turn = _slanted(way, a, body, SLANT) if SLANT and not limb.ridge else (way, 0.0)
+    slack = r * np.tan(turn)  # the slanted cut stays where all of the limb is clear of the body
     # straight across there; if that plane does not cut the limb off (it leans too far over), nearer the tip
     tip = int(np.argmin(limb.phi))
     G = _edges(surf.F, len(surf.V))
     for back in np.arange(0, 1.5, 0.25):
-        f = (surf.V - a.end) @ way + back * r
+        f = (surf.V - a.end) @ face / float(face @ way) + slack + back * r
         side = np.flatnonzero((f < 0) & (limb.phi < a.level + 2.5 * r + h))
         if tip not in side:
             return None
@@ -370,7 +395,7 @@ def limb_piece(surf: Surface, limb: Limb, body: Surface, gauge: Gauge) -> tuple[
     before = (Vp, Fp, loop)
     Vc, Fc, cap_v = cap(Vp, Fp, loop, detail)
     v = int(np.argmin(np.linalg.norm(Vc - limb.tip, axis=1)))
-    piece = Piece(Surface(Vc, Fc, paint=surf.paint), v, cap=cap_v, uncapped=before)
+    piece = Piece(Surface(Vc, Fc, paint=surf.paint), v, cap=cap_v, uncapped=before, way=way if turn > 0.1 else None)
     phi = piece.surf.geodesic(v)
     return piece, Join(child=-1, loop=edge, child_level=float(np.median(phi[loop])))
 

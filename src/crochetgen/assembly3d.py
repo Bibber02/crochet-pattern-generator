@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
+from . import trial
 from .chart2d import Gauge
 from .geodesic3d import GeoResult
 from .grow3d import make_piece
@@ -71,7 +72,7 @@ def twins(split: Split) -> list[list[int]]:
     kind = [p.label.replace("left", "").replace("right", "") for p in split.pieces]
     groups: list[list[int]] = []
     for i in range(len(split.pieces)):
-        for g in groups:
+        for g in [] if trial.APART else groups:
             a, b = sig[g[0]], sig[i]
             # A foreleg and a hind leg can have the same area, volume and
             # seam circumference, yet bend in quite different places.
