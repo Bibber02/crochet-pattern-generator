@@ -48,6 +48,33 @@ def oklab_to_rgb8(lab: np.ndarray) -> np.ndarray:
     return np.rint(linear_to_srgb(oklab_to_linear(lab)) * 255.0).astype(np.uint8)
 
 
+# Yarn in normal light never looks darker than this share of white: the fibres scatter some
+# light of their own, so a black and a nearly black yarn look the same.
+YARN_VEIL = 0.02
+# OKLab's own author found that for judging differences its two colour axes should count about
+# twice (so did the CSS colour editors, who use the same factor in "deltaE OK2"). Without it, skin
+# looks "close enough" to grey, and green eyes to brown fur.
+EYE_CHROMA = 2.0
+
+
+def linear_to_eye(rgb: np.ndarray) -> np.ndarray:
+    """Linear RGB to colours as yarn, for judging differences: OKLab under ``YARN_VEIL``, with the
+    colour axes counting ``EYE_CHROMA`` times."""
+    lab = linear_to_oklab(np.clip(rgb, 0, None) * (1 - YARN_VEIL) + YARN_VEIL)
+    lab[..., 1:] *= EYE_CHROMA
+    return lab
+
+
+def eye_to_linear(eye: np.ndarray) -> np.ndarray:
+    lab = np.array(eye, dtype=np.float64)
+    lab[..., 1:] /= EYE_CHROMA
+    return np.clip((oklab_to_linear(lab) - YARN_VEIL) / (1 - YARN_VEIL), 0, 1)
+
+
+def rgb8_to_eye(rgb8: np.ndarray) -> np.ndarray:
+    return linear_to_eye(srgb_to_linear(np.asarray(rgb8, dtype=np.float64) / 255.0))
+
+
 def delta_e(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.linalg.norm(np.asarray(a) - np.asarray(b), axis=-1) * 100.0
 

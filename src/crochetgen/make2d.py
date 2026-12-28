@@ -8,13 +8,14 @@ from pathlib import Path
 import numpy as np
 
 from .chart2d import (DEFAULT_GAUGE, Chart, Gauge, Yarn, cell_average_lab, cell_spread, grid_size, load_image,
-                      make_chart, make_filet_chart, picture_style)
+                      make_chart, make_filet_chart)
 from .checker import check, errors
 from .patterns2d import (Corner, Hand, c2c_rows, c2c_text, check_c2c, check_filet, filet_rows, filet_text,
                          graphgan_pattern, tapestry_pattern)
 from .pdf import write_pdf
 from .render import render_png, render_svg
 from .stitches import Terms
+from .style2d import picture_style
 from .text import write
 from .yarn import (PURPOSES, WEIGHTS, YarnPlan, YarnSetup, amounts_lines, nearest_hook, plan_yarn, sc_width_mm,
                    technique_gauge)
@@ -28,11 +29,11 @@ DEFAULT_GAUGE.setdefault("filet", Gauge(4, 4))  # squares per 10 cm; very yarn d
 SMOOTH_GAUGE = Gauge(15, 11)
 
 STYLE_NOTE = {
-    "drawing": "Picture style: drawing (every clearly different colour kept, even lines, colours "
-               "inside the lines). For photos try the photo style.",
-    "photo": "Picture style: photo (colours follow the shading, soft edges). For cartoons, "
-             "logos and drawings try the drawing style.",
+    "drawing": "Picture type: drawing (every clearly different colour kept, even lines, colours inside "
+               "the lines).",
+    "photo": "Picture type: photo (shading in clean areas of colour, the colours the eye would miss first).",
 }
+STYLE_SEEN = " The program saw this by itself; if it is wrong, choose the other type."
 
 SMOOTH_NOTE = (
     "Smooth edges: rows are worked in hdc (ch 2 to turn, not counted as a stitch). Along "
@@ -110,7 +111,7 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             out_dir: str | Path | None = None, pdf: bool = True) -> Result2D:
     """Picture to pattern files.
 
-    ``style``: 'drawing' (default) or 'photo', see ``chart2d.PictureStyle``.
+    ``style``: 'drawing' or 'photo' (see ``chart2d``), or 'auto' (the default): see ``style2d``.
     ``smooth_edges`` (graphgan only): hdc rows with sc and dc along outlines, see ``edges2d``.
     ``yarn_setup``: the crocheter's yarn, strands and hook (anything left as None is
     recommended). The stitch size then comes from it (unless ``gauge`` is given, which counts as
@@ -119,9 +120,9 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
         raise ValueError(f"technique must be one of {TECHNIQUES}")
     if smooth_edges and technique != "graphgan":
         raise ValueError("smooth edges work for graphgan only (rows of one colour per stitch, worked flat)")
-    style = picture_style(style).name
     name = name or Path(image_path).stem
     image = load_image(image_path)
+    asked, style = style, picture_style(style, image)
     size = dict(cols=cols, rows=rows, width_cm=width_cm, height_cm=height_cm)
     plan = None
     if yarn_setup is not None:
@@ -143,7 +144,7 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
         max_colors_per_row = 3  # more carried strands make thick, stiff fabric
 
     if technique == "filet":
-        chart = make_filet_chart(image, gauge, invert=invert, min_patch=min_patch, **size)
+        chart = make_filet_chart(image, gauge, invert=invert, min_patch=min_patch, style=style, **size)
     else:
         chart = make_chart(image, gauge, n_colors=n_colors, yarns=yarns, min_patch=min_patch, min_run=min_run,
                            max_colors_per_row=max_colors_per_row, max_changes_per_row=max_changes_per_row,
@@ -152,7 +153,7 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
         corner = corner or (Corner.BOTTOM_RIGHT if hand is Hand.RIGHT else Corner.BOTTOM_LEFT)
     job = Job2D(technique, name, hand, terms, corner if technique == "c2c" else None, lean, yarn, plan, image, yarns,
                 min_patch, min_run, max_colors_per_row, max_changes_per_row,
-                None if technique == "filet" else STYLE_NOTE[style])
+                None if technique == "filet" else STYLE_NOTE[style] + (STYLE_SEEN if asked != style else ""))
     return write_2d(chart, job, out_dir, pdf=pdf)
 
 
