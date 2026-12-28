@@ -42,6 +42,7 @@ class Placement:
     around_cm: float
     edge: int  # stitches in the open edge that is sewn on
     pins: tuple[tuple[int, int, int], ...] = ()  # edge stitch, parent round, parent stitch
+    parent_nth: int = 0  # which copy of the parent, as ``nth``
 
 
 @dataclass
@@ -139,11 +140,12 @@ def _meet(split: Split, g: list[int], join_of: dict, results: list[PieceResult],
             split.pieces[i].surf.onto = shape[join_of[i].parent]
 
 
-def placement(parent: GeoResult, seat: np.ndarray) -> tuple[int, int, tuple[int, int]]:
-    """Where a part is sewn onto a piece, with its edge along ``seat``: the stitch nearest the middle
-    (round, stitch, both from 1) and the rounds it covers. This goes by where the stitches are once
-    the piece is stuffed, which can be a round or two from where they were planned."""
-    pts = [parent.aligned[np.asarray(row)] for row in parent.sim.rounds]
+def placement(rounds, positions: np.ndarray, seat: np.ndarray) -> tuple[int, int, tuple[int, int]]:
+    """Where a part is sewn onto a piece (``rounds`` of stitches at ``positions``), with its edge along
+    ``seat``: the stitch nearest the middle (round, stitch, both from 1) and the rounds it covers. This goes
+    by where the stitches are once the piece is stuffed, which can be a round or two from where they were
+    planned."""
+    pts = [positions[np.asarray(row)] for row in rounds]
     c = seat.mean(axis=0)
     r = float(np.linalg.norm(seat - c, axis=1).mean())
     best = (np.inf, 0, 0)
@@ -306,31 +308,32 @@ def refine_assembly(split, results, model, finished, *, effort, hand, target_str
 
 
 def placements(split: Split, results: list[PieceResult], pieces) -> list[Placement]:
-    """Translate the simulated seats into round and stitch references."""
+    """Translate the simulated seats into round and stitch references, one for every part that is sewn on.
+    Copies of a piece are numbered in the order they are sewn on."""
     sewn = {q.index: q for q in pieces}
     by_index = {i: r for r in results for i in r.members}
     places = []
-    seen: dict[str, int] = {}
+    nth: dict[int, int] = {}
     for j in split.joins:
-        parent = by_index[j.parent]
-        # a twin's parent pattern is the first of its group: its stitch positions stand for all
-        if j.parent != parent.members[0]:
-            continue  # sewn onto a copy of a piece: same place as on the first one
+        group = by_index[j.child].members
+        nth[j.child] = 1 + sum(i in nth for i in group) if len(group) > 1 else 0
+    for j in split.joins:
+        parent, up = by_index[j.parent], sewn[j.parent]
+        # the pattern was made for the first of a group; a copy has the same stitches in its own place
+        at = parent.geo.aligned if j.parent == parent.members[0] else up.V - up.moved
         seat = sewn[j.child].seat
-        seat = j.loop if seat is None else seat - sewn[j.parent].moved
-        cr, cs, rr = placement(parent.geo, seat)
+        seat = j.loop if seat is None else seat - up.moved
+        cr, cs, rr = placement(parent.geo.sim.rounds, at, seat)
         child = by_index[j.child]
-        seen[child.letter] = seen.get(child.letter, 0) + 1
-        nth = seen[child.letter] if child.count > 1 else 0
         pins = ()
         if child.geo.sim.top is None and sewn[j.child].seat is not None:
-            pins = seam_pins(parent.geo.sim.rounds, sewn[j.parent].V, sewn[j.child].seat)
+            pins = seam_pins(parent.geo.sim.rounds, up.V, sewn[j.child].seat)
             # The centre-and-radius estimate can miss the ends of an
             # oblique seam. Include the actual pinned stitches in its span.
             span = [*rr, cr, *(r for _, r, _ in pins)]
             rr = min(span), max(span)
-        places.append(Placement(child.letter, nth, parent.letter, cr, cs, rr, loop_length(seat),
-                                child.geo.counts[-1], pins))
+        places.append(Placement(child.letter, nth[j.child], parent.letter, cr, cs, rr, loop_length(seat),
+                                child.geo.counts[-1], pins, nth.get(j.parent, 0)))
     return places
 
 
@@ -383,9 +386,9 @@ def _text(name: str, terms: Terms, results: list[PieceResult], places: list[Plac
 
 def _sew_line(pl: Placement) -> str:
     span = (f"round {pl.rounds[0]}" if pl.rounds[0] == pl.rounds[1] else f"rounds {pl.rounds[0]} to {pl.rounds[1]}")
-    which = f" ({_ordinal(pl.nth)})" if pl.nth else ""
+    which, onto = (f" ({_ordinal(n)})" if n else "" for n in (pl.nth, pl.parent_nth))
     return (f"Piece {pl.child}{which}: stuff it, then sew its open edge ({pl.edge} stitches) onto piece "
-            f"{pl.parent}, centred on stitch {pl.centre_stitch} of round {pl.centre_round}, covering {span}; "
+            f"{pl.parent}{onto}, centred on stitch {pl.centre_stitch} of round {pl.centre_round}, covering {span}; "
             f"the join is about {pl.around_cm:.1f} cm around.")
 
 
