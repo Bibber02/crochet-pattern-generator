@@ -39,6 +39,7 @@ The toys from bunny down come from `bench/toys.py`, 18 cm along their longest si
   last rounds may change.
 - Taller stitches do better than short rows on thin limbs: one pair of short rows swings Little
   Fella's leg (10 stitches round) by about 40 degrees, 7 half doubles in each of its last two rounds by about 10.
+- The slanted ends without an allowance for the lean (`wedge apart`), made without lean: 2.5, 1.5 and 2.3 mm.
 - It depends on the lean. A pattern planned for 0.25 and made with 0, 0.15 or 0.35 comes to 4.4 / 3.3 / 3.6 mm
   (Little Fella), 2.1 / 1.7 / 2.6 (teddy) and 4.1 / 2.7 / 3.0 (cat). Someone whose stitches do not lean at all
   gets a slightly closer Little Fella from today's pattern (3.3). So the lean has to be measured on a swatch.

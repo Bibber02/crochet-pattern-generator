@@ -446,6 +446,8 @@ def grow(target: GeoTarget, *, name: str = "x", terms: Terms = Terms.US, target_
         x = res.sim.positions
         S = np.array([loop_length(x[row]) for row in res.sim.rounds])
         path = _sim_path(res.sim)
+        if not path[-1] > 0:  # the simulation blew up: nothing to learn from it
+            break
         at = path[: len(S)] / path[-1]
         ratio = np.clip(girth(target, at * target.D) / np.maximum(S, 1e-6), 0.8, 1.25)
         r = np.interp(want.u, at, ratio)
@@ -579,6 +581,8 @@ def slanted_end(res: GeoResult, target: GeoTarget, kw: dict) -> GeoResult:
                     if len(p.counts) - less >= 2 * pairs + 3:
                         q = shorter(turned, less, 1 + 2 * pairs)
                         consider(replace(q, turns=q.turns + _wedge(q, reach(q.points)[0], pairs)))
+    if best is None:
+        return res
     step = 1.0
     for _ in range(5):  # what is left to correct, now that it is known where the part points
         q, cut, rounds, flat = made
