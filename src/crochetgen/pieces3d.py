@@ -476,6 +476,14 @@ def _outward(P: np.ndarray, V: np.ndarray) -> np.ndarray:
     return -way if way @ (c - V.mean(axis=0)) < 0 else way
 
 
+def way_out(p: Piece) -> np.ndarray | None:
+    """The direction out of the open end of a part, or None when it has none."""
+    if p.uncapped is None or p.surf.opening is None:
+        return None
+    V, _, loop = p.uncapped
+    return _outward(V[loop], V)
+
+
 def set_length(p: Piece, level: float, by: float) -> None:
     """Make a part that is left open ``by`` cm longer or shorter at its sewing end, which was
     ``level`` cm along the surface from its tip."""

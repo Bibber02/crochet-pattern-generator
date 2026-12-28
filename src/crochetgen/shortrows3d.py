@@ -15,7 +15,7 @@ import numpy as np
 
 from . import live
 from .checker import Severity, check
-from .geodesic3d import GeoPlan, GeoResult, GeoTarget, _fmt, _target, evaluate, finalize, plan_key, to_pattern
+from .geodesic3d import GeoPlan, GeoResult, GeoTarget, _fmt, evaluate, finalize, plan_key, target_of, to_pattern
 from .inverse3d import shape_error
 from .pattern import ShortRows
 from .simulate import STEM, rest_gradient
@@ -178,7 +178,7 @@ def try_short_rows(result: GeoResult, *, effort, target_strain, hand, log=None,
         return result
     say = log or (lambda *_: None)
     budget = {"quick": 16, "normal": 96, "thorough": 192}[effort]
-    target = _target(result.target, result.seed, result.gauge, hand)
+    target = target_of(result, hand)
     live.expect(budget + budget // 3 + budget // 4)
     say("testing pairs of short rows")
     options = []

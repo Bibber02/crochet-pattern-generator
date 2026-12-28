@@ -419,6 +419,15 @@ def find_pieces(P: Prepared, gauge: Gauge, *, log=None):
 
     say = log or (lambda *_: None)
     say("finding the parts to make separately")
+    from .parts3d import whole_parts
+
+    P.split = whole_parts(P, gauge, log=log)
+    if P.split is not None:
+        if P.mirror is not None:
+            from .pieces3d import mirror_pairs
+
+            mirror_pairs(P.split, *P.mirror, gauge, log=log)
+        return P.split
     limbs = all_limbs(P.surf, P.grid, gauge)
     if not limbs and genus(P.surf) == 0:
         from .pieces3d import needs_split
@@ -619,6 +628,7 @@ class Limb:
     short: bool = False  # it sticks out no further than the corner of a box might
     radius: float = 0.0  # cm: half its thickness, where it is thickest
     reach: float = 0.0  # cm: how far it sticks out of the rest
+    ratio: float = 0.55  # the ball it was found with, as a share of the body's thickness
 
 
 def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) -> list[Limb]:
@@ -671,7 +681,7 @@ def limb_parts(surf: Surface, grid: Grid, gauge: Gauge, *, ratio: float = 0.55) 
         t = GeoTarget(surf, tip, gauge)
         level = float(np.median(t.phi[base]))
         out.append(Limb(tip, level, float(sizes[k] * vox), verts, short=bool(reach[k - 1] < CORNER * r),
-                        radius=float(thick[k - 1]), reach=float(reach[k - 1])))
+                        radius=float(thick[k - 1]), reach=float(reach[k - 1]), ratio=ratio))
     return out
 
 

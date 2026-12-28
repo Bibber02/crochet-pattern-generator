@@ -20,8 +20,8 @@ TECHNIQUES = {
     "Filet (lace picture, one colour)": "filet",
 }
 STYLES = {"Drawing, cartoon or logo": "drawing", "Photo or painting": "photo"}
-EFFORTS = {"Quick (a minute or two)": "quick", "Normal (1 to 6 minutes)": "normal",
-           "Thorough (4 minutes or longer)": "thorough"}
+EFFORTS = {"Quick (about a minute)": "quick", "Normal (a minute or two)": "normal",
+           "Thorough (a few minutes)": "thorough"}
 STITCH_SIZES = {"Medium (recommended)": "medium", "Small: closer to the model, more work": "small",
                 "Big: quick to make, less detail": "big"}
 PREPARE = {"Smooth away tiny details (recommended)": "some", "Keep every detail": "none",
@@ -244,6 +244,10 @@ def _friendly(msg: str) -> str:
     m = msg.strip()
     if m.startswith("trying") and "start point" in m:
         return "Trying where to start the magic ring"
+    if m.startswith("writing it row by row"):
+        return "Writing the pattern row by row"
+    if m.startswith("it bends"):
+        return "Trying short rows where the part bends"
     if m.startswith("trying") and "combination" in m:
         return "Trying round spacings and stitch counts"
     if m.startswith("optimizing"):

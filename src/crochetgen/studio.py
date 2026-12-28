@@ -213,7 +213,7 @@ class Studio:
     def _target(self, st: PieceState) -> GeoTarget:
         if st.target is None:
             g = st.versions[0].geo
-            st.target = GeoTarget(g.target, g.seed, g.gauge, self.hand)
+            st.target = GeoTarget(g.target, g.seed, g.gauge, self.hand, getattr(g, "rounds", "distance"))
         return st.target
 
     def overview(self) -> str:
@@ -683,7 +683,7 @@ class Studio:
         T = self._target(st)
         g0 = st.versions[0].geo
         counts = [r.produces() for r in rows]
-        points = _points(T, levels, counts)
+        points = _points(T, levels, counts, g0.plan)
         chain = rows[0].chain if rows[0].kind is RowKind.OVAL else 0
         start = T.chain_points(chain) if chain and T.chain is not None else T.start
         pattern = Pattern([replace(r, note="") for r in rows], name=g0.pattern.name, terms=self.terms)
@@ -1215,9 +1215,10 @@ def _settle_levels(levels: list[float], T: GeoTarget) -> list[float]:
     return list(np.minimum(lv, T.D))
 
 
-def _points(T: GeoTarget, levels, counts: list[int]) -> list[np.ndarray]:
+def _points(T: GeoTarget, levels, counts: list[int], like: GeoPlan | None = None) -> list[np.ndarray]:
     """Each round's stitches spread along its distance line on the model, as ``geodesic3d.plan``
-    places them: where the simulation starts from, and the guide for lining it up."""
+    places them: where the simulation starts from, and the guide for lining it up. Rounds that are the
+    same in the plan ``like`` stay exactly where it has them, so that what was not changed stays put."""
     if T.chain is not None:  # round 1 starts at the chain's last stitch, as geodesic3d.plan has it
         ref = T.start_pts[-1]
     else:
@@ -1227,6 +1228,15 @@ def _points(T: GeoTarget, levels, counts: list[int]) -> list[np.ndarray]:
     out = [resample_loop(loops[0], counts[0], start=loops[0][np.argmin(np.linalg.norm(loops[0] - ref, axis=1))])]
     for i in range(1, len(counts)):
         out.append(resample_loop(loops[i], counts[i], start=out[-1][0]))
+    if like is None:
+        return out
+    for i, (lv, n) in enumerate(zip(levels, counts)):
+        k = int(np.argmin(np.abs(like.levels - lv)))
+        known = like.points[k] if abs(like.levels[k] - lv) < 1e-6 else None
+        if known is not None and len(known) == n:
+            out[i] = known
+        else:
+            out[i] = resample_loop(loops[i], n, start=known[0] if known is not None else out[max(i - 1, 0)][0])
     return out
 
 

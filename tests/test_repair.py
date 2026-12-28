@@ -157,7 +157,7 @@ def test_open_model_file_end_to_end_and_the_app_alert(tmp_path):
     _cut(ball, lambda c: c[:, 2] < 0.0).export(tmp_path / "bowl.stl")  # half a ball
     out = jobs.run_3d(jobs.Settings3D(model=str(tmp_path / "bowl.stl"), height_cm=6, effort="quick"),
                       tmp_path / "out", jobs=1)
-    assert "magic ring" in out.pattern_text.lower()
+    assert "\nR1: " in out.pattern_text and "fasten off" in out.pattern_text
     assert out.alerts and GUESS_ALERT in out.alerts[0]
     assert GUESS_ALERT in out.report  # also in the report's notes
 

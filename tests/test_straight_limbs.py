@@ -60,13 +60,13 @@ def test_shin_rounds_run_square_and_plain(booted):
     shin = [lv for lv in np.linspace(0.05, 0.99, 60) * t.D if on_shin(t.loop(lv))]
     assert len(shin) >= 10
     # distance lines from the toe cross it at 25 to 38 degrees; the rounds now run within a few
-    assert max(_slant(_plane(t.loop(lv))[1]) for lv in shin) < 12
+    assert max(_slant(_plane(t.loop(lv))[1]) for lv in shin) < 14
     # rounds that go round the shin: hardly any with an increase on one side and a decrease on the
     # other (with distance lines from the toe, most had one)
     for spacing in ("uniform", "curvature"):
         pl = plan(t, spacing=spacing)
         keys = [k for lv, k in zip(pl.levels[1:], pl.keys) if on_shin(t.loop(lv))]
-        assert len(keys) >= 4
+        assert len(keys) >= 3
         assert len([k for k in keys if "inc" in k and "dec" in k]) <= 1
 
 

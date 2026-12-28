@@ -116,7 +116,8 @@ settings are starting points to calibrate from measured test pieces.
   it; rounds that grow evenly keep the familiar `(sc 3, inc) x6` layout
 - Spacing: one stitch height along the surface (`uniform`), or the straight distance a stitch
   spans, which spreads rounds where the surface bends sharply (`curvature`)
-- Search, then pick the best: several start points (the ends of the model's axes), both
+- Search, then pick the best (with `--method geodesic`; the default since v0.13 is
+  [row by row](#3d-whole-parts-row-by-row-v013)): several start points (the ends of the model's axes), both
   spacings and both count styles are simulated and refined, and the closest result is kept.
   For a model that is round around one axis, the milestone 4 method is tried too
 - Oval starts: a piece clearly wider than it is deep (an egg flatter front to back) is also
@@ -145,7 +146,7 @@ crochetgen ami --mesh model.obj --height-cm 10 --start 0,0,-5 --counts even --ou
 
 `--start` takes `auto` (search), `top`, `bottom` (by the model file's z axis) or a point `x,y,z`
 in the model's own coordinates. `--hand left` mirrors lopsided pieces for left-handed crochet.
-`--method profile` forces the milestone 4 method.
+`--method profile` forces the milestone 4 method, `--method geodesic` the search described here.
 
 ### Optimizer studies
 
@@ -351,6 +352,22 @@ Where the ideas come from: rounds along distance lines and crochet from 3D shape
 [AmiGo](https://arxiv.org/abs/2211.01178). A graphics card was considered: it helps one very large
 simulation, but this is hundreds of small ones after each other, which suits a processor better.
 
+## 3D: whole parts, row by row (v0.13)
+
+The toys measured well and looked lumpy. Two things changed; the study, with pictures and what got
+worse, is in [bench/rows.md](bench/rows.md).
+
+- **Whole parts** (`parts3d.py`). The body is made whole, as if it never had arms and legs, with its surface
+  laid again where they were. Arms, legs and tails are tubes with a straight end, made in one piece.
+  Ears are always made, both of them, instead of staying on the head as bumps
+- **Row by row** (`grow3d.py`). Each round is written from the one below it: few changes in the stitch count,
+  shaping spread evenly round the piece unless the model really is lopsided there, and pairs of short rows
+  on the outside of a bend. A handful of simulations corrects the size. Before, hundreds of them were
+  spent changing stitches here and there, which wins tenths of a millimetre and makes lumps
+- A toy now takes about half a minute to a minute, four to ten times less than before
+- The search is still there: `--method geodesic`. It is also used where row by row cannot work: taller
+  stitches (`--stitches mixed`) and `--spacing curvature`
+
 ## Yarn, hook and amounts
 
 Settings in a crocheter's own terms instead of gauge numbers (`crochetgen/yarn.py`):
@@ -504,6 +521,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `render3d.py` | Outline comparison and 3D preview images |
 | `mesh3d.py` | Model cleanup, heat-method distance, distance lines, surface distance |
 | `geodesic3d.py` | Model to rounds along distance lines, stitch placement, 3D fit, search and refine |
+| `grow3d.py` | Writes a piece row by row: stitch counts, where they change, short rows, correcting the size |
 | `optimize3d.py` | Optimizers for the 3D search: CMA-ES (optionally with a learned stand-in), round-count search, restarts, hybrid, start points |
 | `inverse3d.py` | Gradient-guided search: exact count rounding, stitch heights, score gradients |
 | `shaping3d.py` | Move shaping stitches using the shear estimates and recheck the stuffed shape |
@@ -511,6 +529,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `calibrate.py` | Test pieces and fitting the fabric model to measured pieces |
 | `fabric3d.py` | Directional yarn response and compressible filling |
 | `pieces3d.py` | Splitting a branching model: tips, where each part ends, cutting and capping |
+| `parts3d.py` | Cuts a model into whole parts: the body without its limbs, straight-ended limbs, the head |
 | `assembly3d.py` | One pattern per piece, matching pieces, sewing instructions, assembly picture |
 | `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
