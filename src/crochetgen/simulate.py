@@ -51,7 +51,7 @@ HEIGHT = {"sc": 1.0, "inc": 1.0, "dec": 1.0, "hdc": 1.5, "dc": 2.0, "slst": 0.4}
 # wide. Fit to measured test pieces with ``crochetgen calibrate``.
 # ``lean``: how far the top of a single crochet sits behind the stitch it is worked into, against the
 # working direction, in stitch widths. Rounds that are never turned pile it up: the piece twists. About
-# 0.2 to 0.5 for the usual single crochet (yarn over), near 0 for the "X" one (yarn under).
+# 0.2 to 0.5 for the usual single crochet (yarn over); guides disagree on the "X" one (yarn under).
 FABRIC = {"shear": 0.1, "bend": 0.05, "lean": trial.LEAN}
 
 # How exactly the balance of forces is solved: the largest force left on any stitch, as a
