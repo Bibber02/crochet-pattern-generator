@@ -33,10 +33,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.spatial import cKDTree
 from scipy.sparse.linalg import splu
 
-from . import trial
 from .chart2d import Gauge
 from .fabric3d import Filling, YarnModel, current_material
 from .graph import build_graph
@@ -49,37 +47,11 @@ HEIGHT = {"sc": 1.0, "inc": 1.0, "dec": 1.0, "hdc": 1.5, "dc": 2.0, "slst": 0.4}
 # ``shear``: stitches sliding past each other. ``bend``: folding; for a solid sheet as thick as t
 # and stitches as wide as w it is (t / w)^2 / 12, and single crochet is nearly as thick as it is
 # wide. Fit to measured test pieces with ``crochetgen calibrate``.
-# ``lean``: how far the top of a single crochet sits behind the stitch it is worked into, against the
-# working direction, in stitch widths. Rounds that are never turned pile it up: the piece twists. About
-# 0.2 to 0.5 for the usual single crochet (yarn over); guides disagree on the "X" one (yarn under).
-FABRIC = {"shear": 0.1, "bend": 0.05, "lean": trial.LEAN}
+FABRIC = {"shear": 0.1, "bend": 0.05}
 
 # How exactly the balance of forces is solved: the largest force left on any stitch, as a
 # fraction of the force that stretches one stitch by its own width.
 TOLERANCE = 2e-4
-
-SEWN = 5.0  # stiffness of a sewn seam next to that of one stitch
-TOUCH = 0.5  # and of one stuffed piece pressing on another
-
-
-class Wall:
-    """The stuffed piece a part is sewn onto: the part cannot sink into it."""
-
-    def __init__(self, V: np.ndarray, F: np.ndarray, free) -> None:
-        n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
-        self.n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-        self.c = V[F].mean(axis=1)
-        self.tree = cKDTree(self.c)
-        self.free = np.asarray(free)  # the stitches at the seam lie on it anyway
-
-    def push(self, x: np.ndarray, grad: np.ndarray) -> float:
-        if not np.isfinite(x).all():  # a step that went too far: take it back
-            return np.inf
-        _, k = self.tree.query(x)
-        d = np.minimum(np.einsum("ij,ij->i", x - self.c[k], self.n[k]), 0.0)
-        d[self.free] = 0.0
-        grad += TOUCH * d[:, None] * self.n[k]
-        return 0.5 * TOUCH * float(d @ d)
 
 
 @dataclass
@@ -150,7 +122,6 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
     hgt = h * np.array([height[st.id] if height is not None else HEIGHT.get(st.kind, 1.0) for st in g.stitches])
     widths = [w * (round_scale[ri] if round_scale is not None else 1.0) for ri in range(len(rounds))]
     ks, kb = FABRIC.get("shear", 0.0), FABRIC.get("bend", 0.0)
-    lean = 1.45 * FABRIC.get("lean", 0.0)  # (stuffing pulls the stitches upright again: this gives what is asked)
 
     edges, rest, stiff, kind, owner = [], [], [], [], []
 
@@ -178,10 +149,7 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
     up = [(st.id, b) for st in g.stitches for b in st.base] + ([] if oval else [(bottom, i) for i in rounds[0]])
     who = np.array([a if a != bottom else b for a, b in up])
     up = np.array(up)
-    stems = hgt[who]
-    if lean:  # the way back of a short row is worked the other way, but leans by as much
-        stems = np.where((up[:, 0] == bottom) | (up[:, 1] == bottom), stems, np.hypot(stems, lean * w))
-    springs(up[:, 0], up[:, 1], stems, 1.0, STEM, who)  # the first round's stems meet in the magic ring
+    springs(up[:, 0], up[:, 1], hgt[who], 1.0, STEM, who)  # the first round's stems meet in the magic ring
     if oval:  # the foundation chain, one stitch wide each; the start point sits in its middle
         ch = np.asarray(g.chain)
         springs(ch[:-1], ch[1:], w, 1.0, STITCH, -1)
@@ -218,21 +186,19 @@ def _structure(pattern: Pattern, gauge: Gauge, closed: bool, round_scale=None, h
                 if ri == 0:
                     continue  # round the chain: no shear (the shaping prices count rounds 2 on)
                 diag += [(s.id, b), (t.id, a)]
-                diag_at += [(ri, hgt[t.id], 1 + lean), (ri, hgt[s.id], 1 - lean)]
-    for k, (ri, left, low, high, right) in enumerate(strips):
-        way = -lean if k % 2 == 0 else lean  # there and back: the first of each two is worked the other way
+                diag_at += [(ri, hgt[t.id]), (ri, hgt[s.id])]
+    for ri, left, low, high, right in strips:
         # A fan at each turn closes the side for the pressure integral.
         tris.extend([(left, low[0], high[0]), (low[-1], right, high[-1])])
         for a, b, s, t in zip(low, low[1:], high, high[1:]):
             tris.extend([(a, b, t), (a, t, s)])
             diag.extend([(s, b), (t, a)])
-            diag_at.extend([(ri, hgt[t], 1 + way), (ri, hgt[s], 1 - way)])
+            diag_at.extend([(ri, hgt[t]), (ri, hgt[s])])
     for k in range(len(last)):
         tris.append((last[k], last[(k + 1) % len(last)], top))
     if ks > 0 and diag:
-        d, of = np.array(diag), np.array([ri for ri, _, _ in diag_at])
-        across = np.array(widths)[of] * [c for _, _, c in diag_at]
-        springs(d[:, 0], d[:, 1], np.hypot(across, [b for _, b, _ in diag_at]), ks, SHEAR, of)
+        d, of = np.array(diag), np.array([ri for ri, _ in diag_at])
+        springs(d[:, 0], d[:, 1], np.hypot(np.array(widths)[of], [b for _, b in diag_at]), ks, SHEAR, of)
     E = np.vstack(edges)
     m = len(E)
     rows = [np.arange(m), np.arange(m)]
@@ -404,10 +370,7 @@ class _Balance:
     """The energy of one piece, its gradient, and a solver for where the forces balance."""
 
     def __init__(self, G, rest, stiff, kind, tris, n, compression, *,
-                 material=None, filling=None, width=None, seam=None, wall=None, pull=None):
-        self.seam = seam  # (points, places): held there, as sewing does
-        self.wall = wall
-        self.pull = pull  # a small force on every stitch: a part sewn on along a line is free to swing
+                 material=None, filling=None, width=None):
         self.filling = filling
         self.nonlinear = material is not None
         if self.nonlinear:
@@ -436,10 +399,7 @@ class _Balance:
         m = len(tris)
         self.corner = sp.csr_matrix((np.ones(3 * m), (tris.T.ravel(), np.tile(np.arange(m), 3))), shape=(n, m))
         L = (self.GT @ sp.diags(stiff) @ G).tocsc()
-        hold = np.full(n, 1e-4 * float(L.diagonal().mean()))
-        if seam is not None:
-            hold[seam[0]] += SEWN
-        L = (L + sp.diags(hold)).tocsc()
+        L = L + sp.identity(n, format="csc") * (1e-4 * float(L.diagonal().mean()))
         self.lu = splu(L, permc_spec="MMD_AT_PLUS_A", options=dict(SymmetricMode=True), diag_pivot_thresh=0.0)
 
     def volume(self, x):
@@ -467,16 +427,6 @@ class _Balance:
         else:
             bulk = -p * vol
         grad -= (p / 6.0) * (self.corner @ N)  # the surface is closed, so the volume's gradient is this simple
-        if self.seam is not None:
-            i, at = self.seam
-            off = x[i] - at
-            elastic += 0.5 * SEWN * float(np.einsum("ij,ij->", off, off))
-            grad[i] += SEWN * off
-        if self.pull is not None:
-            elastic -= float((x @ self.pull).sum())
-            grad -= self.pull
-        if self.wall is not None:
-            elastic += self.wall.push(x, grad)
         return elastic + bulk, grad
 
     def derivatives(self, x, kind):
@@ -537,7 +487,7 @@ class _Balance:
 def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_strain: float = 0.05,
              compression: float = 0.5, max_iter: int = 2000, init=None, round_scale=None, height=None,
              pressure: float | None = None, x0=None, tol: float = TOLERANCE, rim=None,
-             material: YarnModel | None = None, filling: Filling | None = None, seam=None, onto=None, pull=None) -> SimResult:
+             material: YarnModel | None = None, filling: Filling | None = None) -> SimResult:
     """``init``: optional starting positions as (points per round, bottom point, top point),
     e.g. the stitches laid out on the 3D model; the default stacks circles. ``x0``: a full
     position array to start from (e.g. the previous solution, for a small change).
@@ -549,8 +499,6 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
     filling estimated from the pattern. Then target_strain sets nominal
     firmness and actual strain is an output. Supply ``filling`` for a known
     quantity or ``pressure`` for a constant load instead.
-    ``seam``: where on the piece it is sewn onto each stitch of the last round of an open piece is held;
-    ``onto``: that piece's surface (vertices, faces), which the part cannot sink into; ``pull``: a force on every stitch, such as its weight.
     ``round_scale`` / ``height`` / ``rim``: see ``_structure``. ``tol``: see ``TOLERANCE``."""
     if filling is not None and pressure is not None:
         raise ValueError("use either fixed pressure or compressible filling")
@@ -592,9 +540,7 @@ def simulate(pattern: Pattern, gauge: Gauge, *, closed: bool = True, target_stra
         filling = material.filling(pattern, gauge, target_strain, closed=closed)
         meta["firmness"] = target_strain
     sys_ = _Balance(G, rest, stiff, kind, tris, n_st + 2, compression, material=material,
-                    filling=filling, width=gauge.stitch_w_cm,
-                    seam=None if seam is None else (np.asarray(rounds[-1]), np.asarray(seam, float)),
-                    wall=None if onto is None else Wall(*onto, np.r_[np.concatenate(rounds[-2:]), top]), pull=pull)
+                    filling=filling, width=gauge.stitch_w_cm)
     if sys_.volume(x) < 0:
         tris = tris[:, ::-1].copy()
         sys_.tris = tris

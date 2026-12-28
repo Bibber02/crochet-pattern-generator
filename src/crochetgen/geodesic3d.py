@@ -22,7 +22,7 @@ from scipy.spatial import cKDTree
 from .amigurumi import Fit, _feasible, _with_notes
 from .chart2d import Gauge
 from .checker import check, errors
-from .compare3d import ModelIndex, measure, surface_fit
+from .compare3d import ModelIndex, surface_fit
 from .compress import compress
 from . import live
 from .fabric3d import current_material, use_material
@@ -572,56 +572,14 @@ def _sim_path(sim: SimResult) -> np.ndarray:
     return np.array(d)
 
 
-FLAT = 0.5  # a part that leaves the surface at less than 30 degrees has its end pressed flat and sewn on in a line
-
-
-def seam_on(rim: np.ndarray, way: np.ndarray, onto, width: float, flat: float = FLAT) -> tuple[np.ndarray, bool]:
-    """Where the stitches ``rim`` of an open edge are sewn onto the surface ``onto``: straight on in the
-    direction ``way`` of the part, and as long round as the edge is (``width`` for each stitch). Also whether it is sewn on flat,
-    along a line, and so can swing."""
-    from .compare3d import to_mesh
-
-    c, n = rim.mean(axis=0), len(rim)
-    V, F = onto
-    _, at, f = to_mesh(c[None], V, F, k=24)
-    up = np.cross(V[F[f[0], 1]] - V[F[f[0], 0]], V[F[f[0], 2]] - V[F[f[0], 0]])
-    up /= max(np.linalg.norm(up), 1e-12)
-    if abs(up @ way) < flat:  # it lies along the surface: its end pressed flat and sewn on along a line
-        along = np.cross(up, way)
-        along /= np.linalg.norm(along)
-        ang = np.unwrap(np.arctan2((rim - c) @ np.cross(along, way), (rim - c) @ along))
-        turn = np.abs((ang - np.pi) % (2 * np.pi) - np.pi) / np.pi  # 0 at one end of the line, 1 at the other
-        q = at[0] + ((0.5 - turn) * n * width / 2)[:, None] * along
-        return to_mesh(q, V, F, k=24)[1], True
-    for _ in range(4):
-        _, at, _ = to_mesh(c[None], *onto, k=24)
-        c = c + ((at[0] - c) @ way) * way
-    _, q, _ = to_mesh(rim + (c - rim.mean(axis=0)), *onto, k=24)
-    for _ in range(4):
-        m = q.mean(axis=0)
-        q = m + (q - m) * (n * width / max(loop_length(q), 1e-9))
-        q = 0.25 * np.roll(q, 1, axis=0) + 0.5 * q + 0.25 * np.roll(q, -1, axis=0)
-        _, q, _ = to_mesh(q, *onto, k=24)
-    return q, False
-
-
 def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing: str, step: int,
-             target_strain: float, compression: float, sewn: bool = False, flat: float = FLAT) -> GeoResult:
-    """Simulate one plan and score it against the model. ``sewn``: held at its seam on the piece it is sewn onto,
-    and scored where that puts it."""
+             target_strain: float, compression: float) -> GeoResult:
+    """Simulate one plan and score it against the model."""
     lines = getattr(target, "rounds", "distance")  # (a target may be set up by hand in a test)
     pattern = to_pattern(p, name, terms, tidy=False)
-    seam = pull = None
-    if sewn and target.open and target.surf.onto is not None:
-        k = max(0, len(p.points) - 1 - max(2, len(p.points) // 3))
-        way = p.points[-1].mean(axis=0) - p.points[k].mean(axis=0)
-        way /= max(np.linalg.norm(way), 1e-9)
-        seam, hangs = seam_on(p.points[-1], way, target.surf.onto, target.gauge.stitch_w_cm, flat)
-        pull = -0.002 * way if hangs else None  # posed as in the model
     sim = simulate(pattern, target.gauge, closed=not target.open, target_strain=target_strain,
                    compression=compression, init=(p.points, start_points(target, p), target.end),
-                   rim=(p.points[-1] if seam is None else seam) if target.open else None, seam=seam,
-                   onto=None if seam is None else target.surf.onto, pull=pull)
+                   rim=p.points[-1] if target.open else None)
     spread = np.ptp(sim.positions, axis=0).max() if len(sim.positions) else 0.0
     if not np.isfinite(sim.positions).all() or not spread < 20 * ModelIndex.of(target.surf).size:
         # the simulation blew up (a search can propose rest lengths the fabric cannot take): a
@@ -632,12 +590,6 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
         fit = Fit(1.0, 1.0, 1.0, 1.0, size_err=1.0)
         X, vd = sim.positions, np.zeros(len(sim.positions))
         return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
-                         p.levels, target.phi, plan=p, compression=compression, rounds=lines)
-    if seam is not None:  # it is where it is: no lining up
-        X = sim.positions
-        fit, D = measure(ModelIndex.of(target.surf), X, sim.triangles)
-        live.simulated(fit.score, X, sim.triangles)
-        return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, D.d_vert,
                          p.levels, target.phi, plan=p, compression=compression, rounds=lines)
     fit, X, vd = surface_fit(target.surf, sim, np.vstack(p.points))
     if target.open and target.surf.onto is not None:

@@ -22,22 +22,20 @@ the model, and stitches change only when there is a reason:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
 
-from . import live, trial
+from . import live
 from .chart2d import Gauge
-from .geodesic3d import (FLAT, GeoPlan, GeoResult, GeoTarget, _fmt, _sim_path, _target, _use_fabric, evaluate, finalize,
-                         make_geodesic, oval_candidates, plan_key, seam_on, seed_candidates, sole_candidates, start_label,
+from .geodesic3d import (GeoPlan, GeoResult, GeoTarget, _fmt, _sim_path, _target, _use_fabric, evaluate, finalize,
+                         make_geodesic, oval_candidates, plan_key, seed_candidates, sole_candidates, start_label,
                          target_of)
-from .inverse3d import height_runs
 from .mesh3d import Surface, loop_length, project_on_loop, resample_loop
 from .pattern import ShortRows
 from .rounds import GOLDEN, plan_round
-from .simulate import FABRIC
 from .stitches import Terms
 
 HOLE = 0.35  # the last round is pulled shut to a ring about this many stitch widths in radius
@@ -314,11 +312,10 @@ def write_rounds(target: GeoTarget, levels: np.ndarray, counts: list[int], drift
     points = [_at(loops[0], s)]
     keys: list[list[str]] = []
     last = np.zeros(0)
-    lean = FABRIC.get("lean", 0.0)
     oval = Oval.of(chain) if chain >= 3 else None
     for i in range(1, len(counts)):
         go = _flow(loops[i - 1], loops[i])
-        s = go(s) - lean / counts[i]  # the new stitches sit a little behind those below
+        s = go(s)
         n = counts[i]
         row = oval.next_round(n) if oval is not None and levels[i] < max(target.chain_cm, 4 * levels[0]) else None
         if row is None:
@@ -446,8 +443,6 @@ def grow(target: GeoTarget, *, name: str = "x", terms: Terms = Terms.US, target_
         x = res.sim.positions
         S = np.array([loop_length(x[row]) for row in res.sim.rounds])
         path = _sim_path(res.sim)
-        if not path[-1] > 0:  # the simulation blew up: nothing to learn from it
-            break
         at = path[: len(S)] / path[-1]
         ratio = np.clip(girth(target, at * target.D) / np.maximum(S, 1e-6), 0.8, 1.25)
         r = np.interp(want.u, at, ratio)
@@ -522,128 +517,6 @@ def starts(surf: Surface, gauge: Gauge, seed: int | None = None, extra=(), out_o
         return out
     ends = seed_candidates(surf, 4 * gauge.stitch_h_cm)
     return ends[:2] + [int(s) for s in extra if s not in ends[:2]] + oval_candidates(surf, gauge)
-
-
-def slanted_end(res: GeoResult, target: GeoTarget, kw: dict) -> GeoResult:
-    """A part that leaves the body at an angle: the same part with taller stitches or pairs of short rows on one
-    side of its last rounds, so that its end lies along the body. The kind, how much of it, and how many rounds
-    are left out for it, are what brings the part closest to the model when it is held at its seam only. A part
-    that lies along the body can be sewn on flat instead."""
-    p, h, w = res.plan, target.gauge.stitch_h_cm, target.gauge.stitch_w_cm
-
-    def reach(points, flat=0.0):
-        """How far each edge stitch is from the body along the part, in rounds; whether it is sewn on flat."""
-        rim = points[-1]
-        way = rim.mean(axis=0) - points[max(0, len(points) - 1 - max(2, len(points) // 3))].mean(axis=0)
-        way /= max(np.linalg.norm(way), 1e-9)
-        seam, line = seam_on(rim, way, target.surf.onto, w, flat)
-        return (seam - rim) @ way / h, line
-
-    far, _ = reach(p.points)
-    if np.ptp(far) < 0.4:
-        return res
-    best, least, made = None, np.inf, None
-
-    def consider(q, cut=None, rounds=0, flat=0.0) -> bool:
-        """``cut``: how much longer (in rounds) the part gets at each edge stitch, over its last ``rounds``."""
-        nonlocal best, least, made
-        tall = q if cut is None else replace(q, keys=_taller(q, cut, rounds))
-        r = evaluate(target, tall, sewn=True, flat=flat, spacing="uniform", step=res.step, **kw)
-        c = cost(r, target.surf)
-        if c < least:
-            best, least, made = r, c, (q, np.zeros(q.counts[-1]) if cut is None else cut, rounds, flat)
-            return True
-        return False
-
-    def shorter(q, less, own):
-        """Without the last ``less`` rounds, and without short rows in the ``own`` rounds before those."""
-        n = len(q.counts) - less
-        return replace(q, counts=q.counts[:n], levels=q.levels[:n], points=q.points[:n], keys=q.keys[:n - 1],
-                       turns=tuple(t for t in q.turns if t[0] < n - own))
-
-    room = max(1, len(p.counts) // 3)
-    slope = min(float(np.ptp(far)), 5.0)
-    consider(p)
-    if reach(p.points, FLAT)[1]:
-        consider(p, flat=FLAT)  # its end pressed flat and sewn on in a line
-    drop = round(slope / 2)
-    for rounds in {int(np.ceil(slope)), int(np.ceil(slope)) + 1}:
-        for less in {max(drop - 1, 0), drop, drop + 1}:
-            if rounds <= room and len(p.counts) - less >= rounds + 3:
-                q = shorter(p, less, rounds)
-                consider(q, reach(q.points)[0], rounds)
-    if slope >= 1.0:
-        for bend in (1.5, 2.0) if p.turns else (0.0,):  # the round marker opposite the long side
-            ways = [write_rounds(target, p.levels, p.counts, chain=p.chain, bend=bend, marker=m / 24) for m in range(24)]
-            turned = min(ways, key=lambda q: abs(_long_side(reach(q.points)[0]) - 0.5))
-            for pairs in range(1, int(slope / 2) + 2):
-                for less in {pairs - 1, pairs, pairs + 1}:
-                    if len(p.counts) - less >= 2 * pairs + 3:
-                        q = shorter(turned, less, 1 + 2 * pairs)
-                        consider(replace(q, turns=q.turns + _wedge(q, reach(q.points)[0], pairs)))
-    if best is None:
-        return res
-    step = 1.0
-    for _ in range(5):  # what is left to correct, now that it is known where the part points
-        q, cut, rounds, flat = made
-        cut = cut + step * _off(best) / h
-        rounds = max(rounds, int(np.ceil(np.ptp(cut))), 1)
-        if flat or not 0.2 < step < 4 or rounds > room:
-            break
-        if _taller(q, cut, rounds) == best.plan.keys:
-            step *= 1.5
-        else:
-            step = 1.0 if consider(q, cut, rounds) else step / 2
-    best.gauge, best.history, best.method = res.gauge, res.history, res.method
-    return best
-
-
-def _off(r: GeoResult) -> np.ndarray:
-    """How much longer (cm) a sewn part should be at each edge stitch to point the way it does in the model."""
-    rim = r.aligned[r.sim.rounds[-1]]
-    c = rim.mean(axis=0)
-    is_, want = (sum(x.mean(axis=0) - rows[-1].mean(axis=0) for x in rows)
-                 for rows in ([r.aligned[k] for k in r.sim.rounds], r.plan.points))
-    turn = want / np.linalg.norm(want) - is_ / np.linalg.norm(is_)
-    return -(rim - c) @ turn
-
-
-def _long_side(far: np.ndarray) -> float:
-    """How far round the edge (0 to 1) the body is furthest."""
-    a = 2 * np.pi * np.arange(len(far)) / len(far)
-    return float(np.arctan2((far * np.sin(a)).sum(), (far * np.cos(a)).sum()) / (2 * np.pi) % 1.0)
-
-
-def _taller(p: GeoPlan, far: np.ndarray, rounds: int) -> list[list[str]]:
-    """The stitches of ``p`` with half double and double crochets in the last ``rounds`` rounds, on the side
-    where the body is furthest (``far``: in rounds)."""
-    keys = [list(k) for k in p.keys]
-    for i in range(len(p.counts) - rounds, len(p.counts)):
-        n = p.counts[i]
-        f = np.interp(np.arange(n) / n, np.arange(len(far) + 1) / len(far), np.r_[far, far[0]])
-        kinds = height_runs(1 + np.clip((f - f.min()) / rounds, 0, 1))
-        m, new = 0, []
-        for k in keys[i - 1]:
-            new.append(kinds[m] if k == "sc" else k)
-            m += 2 if k == "inc" else 1
-        if sum(k in ("hdc", "dc") for k in new) > 1:
-            keys[i - 1] = new
-    return keys
-
-
-def _wedge(p: GeoPlan, far: np.ndarray, pairs: int) -> tuple:
-    """``pairs`` of short rows in every other of the last rounds, on the side where the body is furthest."""
-    out = []
-    for j in range(pairs):
-        i = len(p.counts) - 2 - 2 * (pairs - 1 - j)
-        n = p.counts[i]
-        f = np.interp(np.arange(n) / n, np.arange(len(far) + 1) / len(far), np.r_[far, far[0]])
-        wide = f > f.min() + np.ptp(f) * (2 * (pairs - 1 - j) + 1) / (2 * pairs)
-        width = int(np.clip(wide.sum(), 3, 0.65 * n))
-        ends = np.r_[0, np.cumsum([2 if k == "inc" else 1 for k in p.keys[i - 1]])]
-        after = int(ends[ends <= min(n - 1, round(_long_side(far) * n + width / 2))][-1])
-        out.append((i, ShortRows(after, min(width, after))))
-    return tuple(out)
 
 
 def _turned(target: GeoTarget) -> float:
@@ -750,8 +623,6 @@ def row_by_row(surf: Surface, gauge: Gauge, *, name: str = "Amigurumi", terms: T
     if not good:
         return None
     best = min(good, key=lambda z: z[0])[1]
-    if trial.WEDGE and surf.opening is not None and surf.onto is not None:
-        best = slanted_end(best, target_of(best, hand), kw)
     best.tried, best.sims_total = tried, sims
     say(f"{len(best.counts)} rounds, score {best.fit.score:.4f} ({sims} simulations)")
     return finalize(best, target_of(best, hand), where)
