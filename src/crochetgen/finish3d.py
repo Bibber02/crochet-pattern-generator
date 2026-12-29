@@ -254,15 +254,19 @@ def finish_one(model: Surface, geo, rgb_rounds=None, label: str = "") -> Finishe
     return Finished((model.V, model.F), [piece], float(model.extents()[0]), mean, most, rgb_rounds is not None)
 
 
-def sew_together(split, results, painted=None, at: dict | None = None) -> list[Placed]:
+def sew_together(split, results, painted=None, at: dict | None = None,
+                 placed: dict[int, Placed] | None = None) -> list[Placed]:
     """Every piece of ``results`` (``assembly3d.PieceResult``), as many times as it is made, in its
     place: lined up with its own part of the model, then moved until it touches what it is sewn onto.
     ``at``: piece (index into the split) -> a point on its parent piece, in the parent's own place
-    on the model, where the middle of its open edge should be sewn instead (see ``reseat``)."""
+    on the model, where the middle of its open edge should be sewn instead (see ``reseat``).
+    ``placed``: the pieces already in their place, kept as they are and added to. With it, ``results``
+    may still miss pieces; those are left out (the toy so far, while it is being made)."""
+    unfinished = placed is not None
     of = {i: r for r in results for i in r.members}
     join_of = {j.child: j for j in split.joins}
     size = max(float(np.ptp(np.vstack([p.surf.V for p in split.pieces]), axis=0).max()), 1e-9)
-    placed: dict[int, Placed] = {}
+    placed = {} if placed is None else placed
     rounds = {r.letter: [np.asarray(x) for x in r.geo.sim.rounds] for r in results}
 
     def place(i: int, waiting: tuple = ()) -> Placed:
@@ -294,7 +298,7 @@ def sew_together(split, results, painted=None, at: dict | None = None) -> list[P
         placed[i] = Placed(i, r.letter, p.label, X, F, yarn_colours(geo.sim, rgb), apart, moved, seat)
         return placed[i]
 
-    return [place(i) for i in range(len(split.pieces))]
+    return [place(i) for i in range(len(split.pieces)) if i in of or not unfinished]
 
 
 def put_together(model: Surface, split, results, painted=None, at: dict | None = None) -> Finished:

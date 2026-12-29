@@ -200,6 +200,7 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
             open_end(p, join_of[i].child_level)
     for j in split.joins:
         cover(split.pieces[j.parent], j.loop)
+    placed: dict = {}  # the toy so far, for someone watching
     for n, g in enumerate(groups):
         letter = chr(ord("A") + n)
         _meet(split, g, join_of, results, gauge)
@@ -215,6 +216,8 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
                          stitches=stitches, out_of=way_out(p), extra_cost=color_cost(paint, colors, yarns),
                          extra_seeds=color_seeds(p.surf, paint, colors, yarns) if p.tip is None else ())
         results.append(PieceResult(letter, label, len(g), list(g), geo))
+        _show_so_far(split, results, placed)
+    live.working_on((), "")  # every piece is made
     painted = None
     if paint is not None:
         from .paint3d import paint_results
@@ -227,6 +230,9 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
     if short_rows and painted is None:
         finished = refine_assembly(split, results, model, finished, effort=effort, hand=hand,
                                    target_strain=target_strain, log=say)
+    if finished is not None:
+        live.show_made({p.index: (p.V, p.F) for p in finished.pieces})
+        live.working_on((), "")
     places = placements(split, results, finished.pieces if finished is not None else sew_together(split, results))
     text = _text(name, terms, results, places, painted)
     report = _report(name, gauge, results, places, split, finished)
@@ -238,6 +244,23 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
     for r in results:
         warnings += r.geo.warnings
     return AssemblyResult(results, places, text, report, warnings, split, painted, finished)
+
+
+def _show_so_far(split, results, placed: dict) -> None:
+    """Show the pieces made so far, sewn together, to someone watching. Only the newest piece is put in
+    its place (the others stay), and nothing is done when nobody watches. The finished toy does not
+    depend on it: it is put together from the start at the end."""
+    from . import live
+
+    if not live.showing():
+        return
+    from .finish3d import sew_together
+
+    try:
+        sew_together(split, results, placed=placed)
+    except Exception:  # only a picture: it must never cost the pattern
+        return
+    live.show_made({i: (p.V, p.F) for i, p in placed.items()})
 
 
 def refine_assembly(split, results, model, finished, *, effort, hand, target_strain, log, polish=False):
