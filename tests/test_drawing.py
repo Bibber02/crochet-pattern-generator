@@ -242,3 +242,127 @@ def test_sloping_lines_are_one_stitch_wide(slope):
     assert set(along[along > 0].tolist()) == {1}  # ... never thicker in the direction it runs ...
     runs = across[across > 0][1:-1]
     assert runs.max() - runs.min() <= 1  # ... and in even steps
+
+
+SKIN, SHIRT, GRASS = (249, 183, 168), (40, 60, 140), (159, 208, 104)
+
+
+def figure(size=640, thin=1.4, frame=9.0, ink=INK, eyes=INK, ss=4):
+    """A cartoon figure with outlines only a pixel or so wide, in a bold frame: (picture, points along each
+    thin line, the middles of the two pupils), all measured as a share of the picture."""
+    s = size * ss
+    im = Image.new("RGB", (s, s), GRASS)
+    d = ImageDraw.Draw(im)
+    lines = []
+
+    def line(pts, width=thin, thin_one=True):
+        d.line([(x * s, y * s) for x, y in pts], fill=ink, width=max(1, round(width * ss)), joint="curve")
+        if thin_one:
+            a = np.array(pts)
+            lines.append(np.concatenate([np.linspace(p, q, 20) for p, q in zip(a[:-1], a[1:])]))
+
+    def oval(x, y, a, b, fill):
+        d.ellipse([(x - a) * s, (y - b) * s, (x + a) * s, (y + b) * s], fill=fill)
+        t = np.linspace(0, 2 * np.pi, 120)
+        line(list(zip(x + a * np.cos(t), y + b * np.sin(t))))
+
+    if frame:
+        line([(0.06, 0.06), (0.94, 0.06), (0.94, 0.94), (0.06, 0.94), (0.06, 0.05)], frame, thin_one=False)
+    oval(0.5, 0.67, 0.27, 0.23, SHIRT)
+    oval(0.5, 0.36, 0.2, 0.22, SKIN)
+    lines[0] = lines[0][((lines[0] - (0.5, 0.36)) ** 2 / (0.2 ** 2, 0.22 ** 2)).sum(axis=1) > 1.1]  # (behind the head)
+    pupils = [(0.42, 0.31), (0.58, 0.31)]
+    for x, y in pupils:
+        oval(x, y, 0.06, 0.06, (255, 255, 255))
+        d.ellipse([(x - 0.012) * s, (y - 0.012) * s, (x + 0.012) * s, (y + 0.012) * s], fill=eyes)
+    line([(0.48, 0.31), (0.52, 0.31)])
+    t = np.linspace(0.3, np.pi - 0.3, 40)
+    line(list(zip(0.5 + 0.1 * np.cos(t), 0.45 + 0.06 * np.sin(t))))  # mouth
+    line([(0.5, 0.6), (0.505, 0.89)])  # buttons
+    return im.resize((size, size), Image.Resampling.BOX), lines, pupils
+
+
+def missing(chart, lines, ink) -> float:
+    """The share of the lines that has no line stitch, there or right beside it, in the chart."""
+    near = ndi.binary_dilation(chart.grid == ink, np.ones((3, 3)))
+    pts = np.concatenate(lines)
+    return 1 - near[(pts[:, 1] * chart.rows).astype(int), (pts[:, 0] * chart.cols).astype(int)].mean()
+
+
+@pytest.mark.parametrize("size,thin,cols", [(640, 1.4, 125), (640, 1.4, 60), (640, 1.0, 90), (640, 1.3, 40),
+                                            (1600, 2.5, 60), (320, 1.0, 100)])
+def test_thin_lines_beside_bold_ones_stay_whole(size, thin, cols):
+    # A bold frame made the program think the outlines of the figure in it were not lines at all.
+    im, lines, _ = figure(size, thin, frame=size / 70)
+    chart = make_chart(np.asarray(im), G, cols=cols, n_colors=10)
+    assert len(chart.palette) == 5, [p.hex for p in chart.palette]  # no yarn for half-black line edges
+    ink = colour(chart, INK)
+    assert missing(chart, lines, ink) < 0.02
+    # and the figure's own lines are one stitch wide, whatever the frame is: here the row of buttons
+    r, c = np.arange(chart.rows) / chart.rows, np.arange(chart.cols) / chart.cols
+    body = (chart.grid == ink)[(r > 0.68) & (r < 0.84)][:, (c > 0.4) & (c < 0.6)]
+    assert set(body.sum(axis=1).tolist()) == {1}
+    assert chart.leaks == []
+
+
+def test_thin_lines_stay_in_a_poor_copy():
+    im, lines, _ = figure(thin=1.5)
+    data = io.BytesIO()
+    im.save(data, "JPEG", quality=50)
+    chart = make_chart(np.asarray(Image.open(data).convert("RGB")), G, cols=90, n_colors=8)
+    assert missing(chart, lines, colour(chart, INK)) < 0.03
+
+
+@pytest.mark.parametrize("cols", [40, 80])
+@pytest.mark.parametrize("line", [INK, (110, 60, 30)])
+def test_thin_lines_get_their_own_yarn(cols, line):
+    # nothing else has the colour of the lines (the pupils are black), and at this size the lines
+    # hardly show it anywhere
+    im, lines, _ = figure(thin=1.3, frame=0, ink=line)
+    chart = make_chart(np.asarray(im), G, cols=cols, n_colors=6)
+    assert missing(chart, lines, colour(chart, line)) < 0.03
+
+
+def test_thin_brown_lines_stay_brown():
+    im, lines, _ = figure(thin=2.2, frame=0, ink=(130, 70, 30))
+    d = ImageDraw.Draw(im)
+    d.rectangle([20, 20, 90, 90], fill=INK)
+    chart = make_chart(np.asarray(im), G, cols=80, n_colors=8)
+    assert missing(chart, lines, colour(chart, (130, 70, 30))) < 0.03
+
+
+def test_no_lines_where_the_picture_has_none():
+    # shading and grain, with something black elsewhere
+    rng = np.random.default_rng(1)
+    y, x = np.mgrid[0:600, 0:600] / 600
+    im = np.stack([200 - 60 * x, 150 + 60 * y, 150 + 30 * x], axis=-1) + rng.normal(0, 12, (600, 600, 1))
+    im[60:200, 60:200] = 10
+    chart = make_chart(im.clip(0, 255).astype(np.uint8), G, cols=80, n_colors=6, style="drawing")
+    black = chart.grid == colour(chart, (10, 10, 10))
+    assert black[8:27, 8:27].mean() > 0.9
+    assert black.sum() < 20 * 20
+
+
+@pytest.mark.parametrize("cols", [70, 90, 125])
+def test_small_pupils_stay(cols):
+    im, _, pupils = figure()
+    chart = make_chart(np.asarray(im), G, cols=cols, n_colors=8)
+    black = chart.grid == colour(chart, INK)
+    for x, y in pupils:
+        r, c = int(y * chart.rows), int(x * chart.cols)
+        assert 2 <= black[r - 1:r + 2, c - 1:c + 2].sum() <= np.pi * (0.012 * cols) ** 2 + 1.5
+
+
+def test_a_moved_detail_leaves_its_outline_whole():
+    # a red patch in a line of one stitch wide, badly placed: it moves, but not over the line
+    px = 8
+    labels = np.zeros((20 * px, 20 * px), dtype=np.int16)
+    labels[5 * px + 4:12 * px + 6, 5 * px + 3:12 * px + 5] = 1
+    labels[6 * px + 3:11 * px + 7, 6 * px + 2:11 * px + 6] = 2
+    moved = drawing2d.fit_details(labels, 1, px)
+    line = moved == 1
+    assert ndi.label(moved != 1)[1] == 2  # inside and outside stay apart
+    r, c = np.nonzero(moved == 2)
+    for edge in (line[:r.min(), c.mean().astype(int)], line[r.max() + 1:, c.mean().astype(int)],
+                 line[r.mean().astype(int), :c.min()], line[r.mean().astype(int), c.max() + 1:]):
+        assert edge.sum() >= 0.4 * px
