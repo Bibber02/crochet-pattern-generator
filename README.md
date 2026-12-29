@@ -460,7 +460,7 @@ drawing's line check is run again. From Python: `crochetgen.recolor2d.Painter`.
 
 ![Painting the chart](docs/images/paint-the-chart.png)
 
-## Refining a pattern with an AI assistant (MCP)
+## Making and refining patterns with an AI assistant (MCP)
 
 Small judgement calls often matter more than another millimetre of fit: an ear that should stay
 pointed although the smoothed model is round, a muzzle, where the eyes go, an ear left unstuffed.
@@ -469,7 +469,10 @@ as Claude make the pattern with the generator and then refine it: it looks at pi
 model and the simulated toy, reads each round (stitch count, how wide the model and the piece are
 there, how far the round sits out or in, which way it faces), and changes rounds, stitch counts,
 stuffing, marks and where parts are sewn. Every change is simulated and scored again and can be
-undone; the generator stays the base.
+undone; the generator stays the base. For pictures it makes colour charts, compares sizes and
+colour counts, finds details the chart lost and recolours stitches. Ask for the whole job (or start
+from the built-in prompts `amigurumi_from_model` and `chart_from_picture`) and give the file's path
+on your computer: a file attached to the chat cannot be opened by the server.
 
 ```
 pip install -e ".[mcp]"
@@ -571,7 +574,9 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `yarn.py` | Yarn thickness, fibre, strands and hook to stitch size, gap warnings, yarn amounts |
 | `palette.py` | Ideal colours for a piece and which yarn to add to your own |
 | `studio.py` | A design session: a generated pattern refined by hand, every change simulated, scored and undoable |
-| `mcp_server.py` | `crochetgen-mcp`: the design session as MCP tools for an AI assistant |
+| `draft3d.py` | The prepare step on its own: rebuilt model, pieces, what smoothing took away, picture |
+| `chartstudio.py` | A 2D chart session: attempts, review, recolouring by hand, saving |
+| `mcp_server.py` | `crochetgen-mcp`: the design sessions as MCP tools and prompts for an AI assistant |
 | `cli.py` | `crochetgen` command |
 | `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
 | `app/window.py` | The app window: the 2D and 3D workspaces, their settings and the background job |

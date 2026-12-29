@@ -118,6 +118,7 @@ class Studio:
         self.terms, self.hand, self.target_strain, self.material = terms, hand, target_strain, material
         self.yarn_plan, self.original, self.settings = yarn_plan, original, dict(settings or {})
         self.notes = list(notes or [])
+        self.lost: dict = {}  # letter -> mm the model file reaches out beyond the rebuilt model (draft3d)
         self.lock = threading.RLock()
         join_of = {j.child: j for j in split.joins}
         letter_of = {i: r.letter for r in results for i in r.members}
@@ -156,36 +157,35 @@ class Studio:
         smoothing). ``stuffing``: ``light``, ``regular`` or ``firm`` switches on the experimental
         yarn model; None uses the classic simulator. ``yarn``/``hook_mm``: the crocheter's yarn
         weight and hook (None: recommended); ``gauge``: a measured swatch, e.g. ``"18x20"``.
-        Takes from about a minute (``effort="quick"``) to several (``"thorough"``)."""
-        from .fabric3d import FIRMNESS, YarnModel
-        from .make3d import _plan, gauge_for, make_3d, shape_detail
-        from .prepare3d import find_pieces
-        from .prepare3d import prepare as prepare_model
-        from .yarn import YarnSetup
+        Takes from about a minute (``effort="quick"``) to several (``"thorough"``). The same as
+        ``draft3d.prepare_file`` and then ``from_draft``."""
+        from .draft3d import prepare_file
 
-        path = Path(path)
-        if not path.is_file():
-            raise FileNotFoundError(f"no model file at {path}")
-        if prepare not in ("none", "some", "strong"):
-            raise ValueError("prepare must be none, some or strong")
-        if height_cm is None or not 0.5 <= float(height_cm) <= 300:
-            raise ValueError("give the toy's length (its longest side) in cm, between 0.5 and 300")
-        swatch = Gauge.parse(gauge) if isinstance(gauge, str) else gauge
-        setup = YarnSetup(weight=yarn, hook_mm=hook_mm)
-        g, _ = gauge_for(setup, swatch, stitch_size=stitch_size, mesh=path, height_cm=height_cm)
-        P = prepare_model(path, g, height_cm=height_cm, smooth=prepare, log=log)
-        find_pieces(P, g, log=log)
+        draft = prepare_file(path, height_cm=height_cm, prepare=prepare, stitch_size=stitch_size, yarn=yarn,
+                             hook_mm=hook_mm, gauge=gauge, name=name, log=log)
+        return cls.from_draft(draft, effort=effort, short_rows=short_rows, stuffing=stuffing, terms=terms, hand=hand,
+                              name=name, jobs=jobs, log=log)
+
+    @classmethod
+    def from_draft(cls, draft, *, effort: str = "normal", short_rows: bool = False, stuffing: str | None = None,
+                   terms: str = "US", hand: str = "right", name: str | None = None, jobs: int | None = None,
+                   log=None) -> "Studio":
+        """Make the pattern for a model prepared by ``draft3d.prepare_file`` (and looked at)."""
+        from .fabric3d import FIRMNESS, YarnModel
+        from .make3d import _plan, make_3d, shape_detail
+
+        P, path = draft.prepared, draft.path
+        name = name or draft.settings.get("name")
         material, strain = (YarnModel(), FIRMNESS[stuffing]) if stuffing else (None, 0.05)
-        res = make_3d(mesh=path, height_cm=height_cm, gauge=swatch, yarn_setup=setup, prepare=P, effort=effort,
-                      stitch_size=stitch_size, short_rows=short_rows, colors=0, terms=Terms(terms), hand=hand,
-                      name=name or path.stem, jobs=jobs, log=log, material=material, target_strain=strain)
-        detail = shape_detail(mesh=path, height_cm=height_cm)
-        plan = _plan(setup, swatch, detail, stitch_size)
-        settings = dict(model=str(path), height_cm=height_cm, prepare=prepare, effort=effort,
-                        stitch_size=stitch_size, short_rows=short_rows, stuffing=stuffing, yarn=yarn,
-                        hook_mm=hook_mm, gauge=gauge if isinstance(gauge, str) or gauge is None else
-                        f"{gauge.stitches_per_10cm:g}x{gauge.rows_per_10cm:g}", terms=terms, hand=hand,
-                        name=name)
+        stitch_size = draft.settings.get("stitch_size", "medium")
+        res = make_3d(mesh=path, height_cm=draft.settings["height_cm"], gauge=draft.swatch, yarn_setup=draft.setup,
+                      prepare=P, effort=effort, stitch_size=stitch_size, short_rows=short_rows, colors=0,
+                      terms=Terms(terms), hand=hand, name=name or path.stem, jobs=jobs, log=log, material=material,
+                      target_strain=strain)
+        detail = shape_detail(mesh=path, height_cm=draft.settings["height_cm"])
+        plan = _plan(draft.setup, draft.swatch, detail, stitch_size)
+        settings = dict(draft.settings, effort=effort, short_rows=short_rows, stuffing=stuffing, terms=terms,
+                        hand=hand, name=name)
         if isinstance(res, AssemblyResult):
             split, results = res.split, res.pieces
         else:  # one piece
@@ -194,10 +194,11 @@ class Studio:
             split = P.split if one else Split([Piece(P.surf, None, label="body")], [])
             label = split.pieces[0].label or "body"
             results = [PieceResult("A", label, 1, [0], geo)]
-        return cls(name=name or path.stem, model=P.surf, split=split, results=results, gauge=plan.gauge,
-                   terms=Terms(terms), hand=hand, target_strain=strain, material=material, yarn_plan=plan,
-                   original=P.before, settings=settings, generated_toy=res.finished,
-                   notes=list(res.warnings))
+        st = cls(name=name or path.stem, model=P.surf, split=split, results=results, gauge=plan.gauge,
+                 terms=Terms(terms), hand=hand, target_strain=strain, material=material, yarn_plan=plan,
+                 original=P.before, settings=settings, generated_toy=res.finished, notes=list(res.warnings))
+        st.lost = dict(draft.lost)
+        return st
 
     # ------------------------------------------------------------------ reading
 
@@ -392,6 +393,107 @@ class Studio:
             self._assemble()
             v.toy = (self.toy.mean_cm, self.toy.most_cm)
             return self._compare(st, old, v, before_toy, warnings=_warnings(rows, self.terms))
+
+    def remake(self, letter: str, *, effort: str = "thorough", method: str = "auto", why: str = "",
+               jobs: int | None = None, log=None) -> str:
+        """Make one piece again with the generator, with more effort or the other way of planning
+        its rounds (``method``: ``auto``, row by row where it can; ``geodesic``: the round search,
+        which can also bunch rounds where the model curves). Marks, stuffing and seams stay. A new
+        version, compared like an edit."""
+        from .grow3d import make_piece
+        from .parallel import pool
+        from .pieces3d import way_out
+
+        if effort not in ("quick", "normal", "thorough"):
+            raise EditError("effort is quick, normal or thorough")
+        if method not in ("auto", "geodesic"):
+            raise EditError("method is auto or geodesic")
+        with self.lock:
+            st = self._piece(letter)
+            old = st.now
+            p = self.split.pieces[st.piece.members[0]]
+            gauge = st.versions[0].geo.gauge
+        with use_material(self.material), pool(jobs):
+            geo = make_piece(p.surf, gauge, method=method, name=f"{self.name}, piece {st.piece.letter}",
+                             terms=self.terms, seed=p.tip, effort=effort, hand=self.hand,
+                             target_strain=self.target_strain, log=log, jobs=jobs, out_of=way_out(p))
+        with self.lock:
+            rows = [replace(row, note="") for row in geo.pattern.rows]
+            levels = np.asarray(geo.plan.levels, float)
+            if old.stuffing is not None:
+                geo = self._simulate(st, rows, levels, old.stuffing)
+            said = [f"made again by the generator ({effort} effort{', round search' if method == 'geodesic' else ''})"]
+            v = Version(why.strip() or said[0], rows, levels, geo, old.stuffing, old.spots, dict(old.seats),
+                        changes=said, base=st.at)
+            geo.pattern = self._written(st, v)
+            st.versions.append(v)
+            st.at = len(st.versions) - 1
+            before_toy = self.toy
+            self._assemble()
+            v.toy = (self.toy.mean_cm, self.toy.most_cm)
+            return self._compare(st, old, v, before_toy, warnings=_warnings(rows, self.terms))
+
+    def review(self) -> str:
+        """What looks most worth fixing, most important first, each with a way to look at it and
+        the kind of change that may help; then what is not done yet. Measured, not judged: the
+        assistant still decides from the pictures."""
+        with self.lock:
+            w_mm = 10 * self.gauge.stitch_w_cm
+            index = ModelIndex.of(self.model)
+            far: dict[str, list[float]] = {}
+            for p in self.toy.pieces:
+                d = np.abs(_signed(index, p.V[np.unique(p.F)])) * 10
+                far.setdefault(p.letter, []).append(float(np.percentile(d, 90)))
+            issues: list[tuple[float, str]] = []
+            for L, st in self.pieces.items():
+                v, name = st.now, f"{L} ({st.piece.label})"
+                f = v.geo.fit
+                toy90 = max(far.get(L, [0.0]))
+                if toy90 > 1.5 * w_mm:
+                    issues.append((toy90 / w_mm, f"{name}: in the finished toy, 9 in 10 of its points are within "
+                                   f"{toy90:.1f} mm of the model ({toy90 / w_mm:.1f} stitches). Look: look(what='toy', "
+                                   f"focus=['{L}']). If it sits in the wrong place, sew_at; if its shape is off, "
+                                   "show_rounds and look(what='piece')."))
+                if abs(f.height_err) > 0.06:
+                    issues.append((20 * abs(f.height_err), f"{name}: {100 * abs(f.height_err):.0f}% too "
+                                   f"{'short' if f.height_err < 0 else 'long'} against the model. Insert or delete "
+                                   "rounds where show_rounds shows the model's width changing least."))
+                if abs(f.width_err) > 0.06:
+                    issues.append((20 * abs(f.width_err), f"{name}: {100 * abs(f.width_err):.0f}% too "
+                                   f"{'narrow' if f.width_err < 0 else 'wide'} against the model. "
+                                   + (f"Try remake_piece(piece='{L}', method='geodesic') first (the round search "
+                                      "follows bent or lopsided parts more closely); otherwise change"
+                                      if abs(f.width_err) > 0.12 and st.at == 0 else "Change")
+                                   + " stitch counts (count) where show_rounds shows the model and the simulated "
+                                   "piece differ most."))
+                lost = getattr(self, 'lost', {}).get(L, 0.0)
+                if lost > w_mm and st.at == 0:
+                    issues.append((lost / w_mm, f"{name}: the model file reaches up to {lost:.1f} mm further out than "
+                                   "the model rebuilt for crochet (a tip or ridge was smoothed away). Compare in "
+                                   f"look(what='piece', piece='{L}') (top row: the file); a pointier start "
+                                   "(fewer stitches in the first rounds, slower increases) brings tips back."))
+                for wn in [w for w in v.geo.warnings if "smoothed away" not in w][:2]:
+                    issues.append((1.0, f"{name}: {wn}"))
+            issues.sort(key=lambda t: -t[0])
+            lines = ["To look at next (measured; most important first):"]
+            lines += [f"  {k}. {txt}" for k, (_, txt) in enumerate(issues[:8], 1)] or ["  nothing stands out"]
+            todo = []
+            labels = " ".join(st.piece.label or "" for st in self.pieces.values())
+            if not any(sp.label.lower().startswith("eye") for st in self.pieces.values() for sp in st.now.spots):
+                face = next((L for L, st in self.pieces.items() if "head" in (st.piece.label or "")), "A")
+                todo.append(f"no eyes are marked: find the face in look(what='toy') and mark them on piece {face} "
+                            "(mark with mirror='x' for the second; check with look(straight=true))"
+                            if "head" in labels or len(self.pieces) > 1 else
+                            "no marks yet (eyes, nose, where to sew details): add them if the toy has a face")
+            if not any(st.at for st in self.pieces.values()):
+                todo.append("nothing has been changed by hand yet: compare look(what='model') with "
+                            "look(what='toy') for what the generator could not judge (pointed tips, a muzzle, "
+                            "thin parts that should stay unstuffed)")
+            todo.append("when it looks right: save to a folder")
+            lines += ["", "Not done yet:"] + [f"  - {t}" for t in todo]
+            lines.append("")
+            lines.append(_toy_line(self.toy, self.generated_toy))
+            return "\n".join(lines)
 
     def undo(self, letter: str) -> str:
         with self.lock:
