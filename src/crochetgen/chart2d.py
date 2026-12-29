@@ -538,8 +538,27 @@ def _drawing_grid(image, rows, cols, n_colors, yarns, min_patch, min_run, seed):
     blends = drawing2d.find_blends(rgb, soft, px)
     points, weights = drawing2d.flat_colours(rgb, blends[0])
     colours = choose_colors(points, weights, n_colors, yarns, seed)
+    thin = drawing2d.ThinLines(rgb, px, soft, image)
+    # Lines so thin that they never show their own colour at this size: has that been forgotten?
+    own = thin.colour()
+    if own is not None:
+        pal_lab = np.array([rgb8_to_oklab(np.array(c)) for c, _ in colours])
+        if _salience_distance(own[None], pal_lab).min() > 2 * SEPARATION:
+            points = np.concatenate([points, own[None]])
+            weights = np.append(weights, 2 * SALIENT_SHARE * weights.sum())
+            colours = choose_colors(points, weights, n_colors, yarns, seed)
+    for _ in range(3):  # no yarn for what is only a thin black line: its place goes to a real colour
+        pal_lab = np.array([rgb8_to_oklab(np.array(c)) for c, _ in colours])
+        dark = int(pal_lab[:, 0].argmin())
+        blend = drawing2d.blend_of_lines(drawing2d.sort_pixels(rgb, blends, pal_lab, _salience_distance), dark,
+                                         *thin.of(colours[dark][0]), soft)
+        if blend is None:
+            break
+        real = _salience_distance(points, pal_lab).argmin(axis=1) != blend
+        points, weights = points[real], weights[real]
+        colours = choose_colors(points, weights, n_colors, yarns, seed)
     while True:
-        drawing = drawing2d.sort_drawing(rgb, px, soft, blends, [c for c, _ in colours], _salience_distance)
+        drawing = drawing2d.sort_drawing(rgb, px, soft, blends, [c for c, _ in colours], _salience_distance, thin)
         grid = drawing2d.to_stitches(drawing, len(colours), min_patch)
         spare = None if yarns else _spare_colour(grid, colours)
         if spare is None:
