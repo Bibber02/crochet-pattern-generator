@@ -35,22 +35,26 @@ def selftest(folder: str) -> int:
     r3 = jobs.run_3d(jobs.Settings3D(model=str(tmp / "egg.ply"), height_cm=6, effort="quick"), out / "ami",
                      print, jobs=2)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
 
     from .window import MainWindow
 
     app = QApplication.instance() or QApplication([])
-    w = MainWindow()
-    w.show_outcome(r2)  # recolour a few squares of the flat chart, as the Paint tab does
+    w = MainWindow(QSettings(str(tmp / "selftest.ini"), QSettings.Format.IniFormat))
+    w.show_outcome(r2)
     k = w.paint_panel.add_color((240, 200, 40), "Yellow")
     w.paint_panel.painter.paint([(0, c) for c in range(5)], k)
     w.paint_panel._after_change()
     w.write_painted()
     painted = "Yellow" in (out / "flat" / "pattern.txt").read_text(encoding="utf-8")
+    w.kind_3d.click()
     w.show_outcome(r3)
     w.grab().save(str(out / "window.png"))
+    w.kind_flat.click()
+    returned = w.tabs.currentWidget() is w.paint_panel and "Yellow" in w.outcome.pattern_text
     w.close()
-    ok = all(r.pdf and r.pdf.exists() for r in (r2, r3)) and (out / "window.png").exists() and painted
+    ok = painted and returned and all(r.pdf and r.pdf.exists() for r in (r2, r3)) and (out / "window.png").exists()
     print("selftest", "passed" if ok else "FAILED", "->", out)
     del app
     return 0 if ok else 1

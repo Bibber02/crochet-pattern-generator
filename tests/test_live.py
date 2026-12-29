@@ -15,6 +15,24 @@ def test_without_a_watch_nothing_happens():
     live.expect(10)
 
 
+def test_stage_changes_and_close_cancel_prior_snapshots():
+    snaps = []
+    with live.Watch(snaps.append, interval=60) as watch:
+        live.begin(piece="Body")
+        live.expect(20)
+        first = watch._timer
+        live.stage("Shaping")
+        live.expect(10)
+        second = watch._timer
+        assert first is not None and first is not second
+        assert first.finished.is_set()
+    assert second.finished.is_set()
+    assert watch._timer is None
+    # A timer which was already awake must not deliver to a deleted Qt worker.
+    watch._emit_pending()
+    assert [s.stage for s in snaps] == ["", "Shaping"]
+
+
 def test_snapshots_follow_the_search(tmp_path):
     snaps = []
     w = live.Watch(snaps.append, interval=0.0)

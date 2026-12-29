@@ -199,7 +199,7 @@ class Watch:
         self.snap = Snapshot()
         self._t0 = time.monotonic()
         self._last = 0.0
-        self._pending = False
+        self._timer_delivery = threading.RLock()
         self._timer: threading.Timer | None = None
 
     # -- control
@@ -228,8 +228,10 @@ class Watch:
         if self._drain is not None:
             self._q.put(None)
             self._drain.join(timeout=5)
-        if self._timer is not None:
-            self._timer.cancel()
+        # A timer may already be delivering its snapshot. Finish that callback
+        # before the window is free to dispose of the worker's Qt signals.
+        with self._timer_delivery, self._lock:
+            self._cancel_pending()
         return False
 
     # -- helper processes
@@ -303,26 +305,30 @@ class Watch:
                 s.expected = s.sims
         self._emit()
 
-    def _emit(self, force: bool = False) -> None:
+    def _cancel_pending(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _emit(self, force: bool = False, scheduled: bool = False) -> None:
         if self.on_update is None:
             return
         now = time.monotonic()
         with self._lock:
+            if scheduled and self._timer is not threading.current_thread():
+                return  # replaced by a newer update, or the watch has closed
             if not force and now - self._last < self.interval:
-                if not self._pending:  # make sure the last change is shown, a little later
-                    self._pending = True
+                if self._timer is None:  # show the last change even if no more arrive
                     self._timer = threading.Timer(self.interval, self._emit_pending)
                     self._timer.daemon = True
                     self._timer.start()
                 return
             self._last = now
-            self._pending = False
+            self._cancel_pending()
             self.snap.elapsed = now - self._t0
             snap = Snapshot(**{k: getattr(self.snap, k) for k in Snapshot.__dataclass_fields__})
         self.on_update(snap)
 
     def _emit_pending(self) -> None:
-        with self._lock:
-            if not self._pending:
-                return
-        self._emit(force=True)
+        with self._timer_delivery:
+            self._emit(force=True, scheduled=True)
