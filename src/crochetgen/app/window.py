@@ -6,19 +6,21 @@ import shutil
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, QSize, QTemporaryDir, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QObject, QSettings, QSize, QTemporaryDir, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from ..color import to_hex
 from . import jobs
 from .liveview import CheckPanel, FinishedPanel, LivePanel
 from .paintview import PaintPanel
 from .preview import Gallery, ImageView, Source, sample
 from .theme import ACCENT, apply_theme, button, icon
 from .widgets import FileField, JobStrip, Properties, Reader, Section, bar, choices, form, stack
+from .yarncolors import YarnDelegate, ask_yarn, yarn_icon
 
 APP_NAME = "Crochet Pattern Maker"
 PICTURES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
@@ -143,6 +145,9 @@ class MainWindow(QMainWindow):
         self.worker = None
         self._live_piece = None
         self._pending_snap = None
+        self._live_timer = QTimer(self)  # leaves the processor to the search between two drawings
+        self._live_timer.setSingleShot(True)
+        self._live_timer.timeout.connect(self._sync_job_view)
         self._prepared = None
         self._paint_stale = False
         self._unsaved_paint = False
@@ -443,7 +448,10 @@ class MainWindow(QMainWindow):
         self.use_mine = QCheckBox("Only use yarn colours I have")
         v.addWidget(self.use_mine)
         self.color_list = QListWidget()
-        self.color_list.setMaximumHeight(130)
+        self.color_list.setFixedHeight(182)  # five yarns
+        self.color_list.setItemDelegate(YarnDelegate(self.color_list))
+        self.color_list.setMouseTracking(True)
+        self.color_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         v.addWidget(self.color_list)
         buttons, row = bar()
         add, remove, load = QPushButton("Add colour…"), QPushButton("Remove"), QPushButton("Load a list…")
@@ -466,11 +474,8 @@ class MainWindow(QMainWindow):
         return box
 
     def add_color(self, name: str, hex_: str) -> None:
-        from PySide6.QtGui import QColor, QIcon
-
-        pix = QPixmap(16, 16)
-        pix.fill(QColor(hex_))
-        item = QListWidgetItem(QIcon(pix), f"{name}  {hex_}")
+        item = QListWidgetItem(yarn_icon(QColor(hex_).getRgb()[:3]), f"{name}  {hex_}")
+        item.setToolTip(f"{name}  {hex_}")
         item.setData(Qt.ItemDataRole.UserRole, (name, hex_))
         self.color_list.addItem(item)
 
@@ -478,14 +483,9 @@ class MainWindow(QMainWindow):
         return [tuple(self.color_list.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.color_list.count())]
 
     def _pick_color(self):
-        from PySide6.QtWidgets import QColorDialog, QInputDialog
-
-        c = QColorDialog.getColor(parent=self, title="Pick the colour of your yarn")
-        if not c.isValid():
-            return
-        name, ok = QInputDialog.getText(self, APP_NAME, "Name of this yarn (for example Cream):")
-        if ok:
-            self.add_color(name.strip() or c.name(), c.name())
+        chosen = ask_yarn(self, "A yarn you have")
+        if chosen is not None:
+            self.add_color(chosen[0], to_hex(chosen[1]))
 
     def _load_colors(self):
         f, _ = QFileDialog.getOpenFileName(self, "A list of your yarns", str(Path.home()), "Text files (*.txt)")
@@ -496,8 +496,6 @@ class MainWindow(QMainWindow):
         except (ValueError, OSError) as exc:
             QMessageBox.information(self, APP_NAME, str(exc))
             return
-        from ..color import to_hex
-
         for y in yarns:
             self.add_color(y.name, to_hex(y.rgb))
 
@@ -884,6 +882,8 @@ class MainWindow(QMainWindow):
         if watching and self._pending_snap is not None:
             self.live_panel.show_snapshot(self._pending_snap)
             self._pending_snap = None
+            self.live_panel.view.repaint()  # now, to know how long it takes
+            self._live_timer.start(self.live_panel.rest())
 
     def _chart_progress(self, stage, chart):
         if self._running is not self.flat or self.sender() is not self.worker:
@@ -939,7 +939,8 @@ class MainWindow(QMainWindow):
             return
         # Don't transform or draw meshes for a hidden tab. Retain only the newest one.
         self._pending_snap = snap
-        self._sync_job_view()
+        if not self._live_timer.isActive():
+            self._sync_job_view()
         count = f"{snap.sims:,} tested"
         if snap.expected:
             count = f"{snap.sims:,} of up to {snap.expected:,} tested"
@@ -971,6 +972,7 @@ class MainWindow(QMainWindow):
             self.thread.wait()
         self._running = None
         self._pending_snap = None
+        self._live_timer.stop()
         self.job_strip.finish()
         for space, view in ((self.toy, self.live_panel), (self.flat, self.live_chart)):
             i = space.indexOf(view)

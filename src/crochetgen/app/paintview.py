@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QInputDialog, QLabel,
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QLabel,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QWidget)
 
 from ..recolor2d import Painter
 from .theme import CANVAS, MUTED, button
 from .widgets import bar, stack
+from .yarncolors import YarnSwatch, ask_yarn
 
 TOOLS = {"paint": "Paint", "fill": "Fill", "pick": "Pick"}
 MARGIN_L, MARGIN_T = 34, 18  # room for the row and stitch numbers
@@ -220,16 +221,6 @@ class ChartCanvas(QWidget):
         q.end()
 
 
-def _swatch(rgb, size: int = 18) -> QIcon:
-    pix = QPixmap(size, size)
-    pix.fill(QColor(*[int(v) for v in rgb]))
-    q = QPainter(pix)
-    q.setPen(QColor(60, 60, 60))
-    q.drawRect(0, 0, size - 1, size - 1)
-    q.end()
-    return QIcon(pix)
-
-
 class PaintPanel(QWidget):
     """One editable chart, kept alive while the 3D workspace is in use."""
 
@@ -276,17 +267,33 @@ class PaintPanel(QWidget):
         layout.addWidget(tools)
 
         palette, row = bar("", 10)
+        row.setSpacing(12)
+        now = QWidget()
+        now.setFixedWidth(136)
+        about = stack(now, 2)
+        self.yarn_name, self.yarn_use = QLabel(), QLabel()
+        self.yarn_name.setObjectName("yarnName")
+        self.yarn_use.setObjectName("hint")
+        about.addStretch()
+        for label in (self.yarn_name, self.yarn_use):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            about.addWidget(label)
+        about.addStretch()
+        row.addWidget(now)
         self.yarns = QScrollArea()
         self.yarns.setWidgetResizable(True)
         self.yarns.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.yarns.setFixedHeight(46)
+        self.yarns.setFixedHeight(68)  # the swatches, and a scroll bar when there are many
         holder, self.yarn_bar = bar()
         self.yarn_bar.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.yarns.setWidget(holder)
+        # also once a yarn that was just added has its place
+        self.yarns.horizontalScrollBar().rangeChanged.connect(
+            self._reveal_yarn, Qt.ConnectionType.QueuedConnection)
         row.addWidget(self.yarns, 1)
         self.add_btn = button("Add colour…", "plus", "Add a yarn for painting")
         self.add_btn.clicked.connect(lambda: self.add_color())
-        row.addWidget(self.add_btn, alignment=Qt.AlignmentFlag.AlignTop)
+        row.addWidget(self.add_btn)
         layout.addWidget(palette)
 
         self.scroll = QScrollArea()
@@ -371,9 +378,9 @@ class PaintPanel(QWidget):
         origin = QPoint(MARGIN_L, MARGIN_T)
         target = origin + (point - origin) * (self.canvas.cell / old)
         delta = self.canvas.mapTo(viewport, target) - before
-        for bar, shift in ((self.scroll.horizontalScrollBar(), delta.x()),
+        for scrollbar, shift in ((self.scroll.horizontalScrollBar(), delta.x()),
                            (self.scroll.verticalScrollBar(), delta.y())):
-            bar.setValue(bar.value() + shift)
+            scrollbar.setValue(scrollbar.value() + shift)
 
     def _fit(self):
         self.canvas.fit(self.scroll.maximumViewportSize())
@@ -409,33 +416,46 @@ class PaintPanel(QWidget):
             b.deleteLater()
         while len(self.yarn_buttons) < len(p.palette):
             i = len(self.yarn_buttons)
-            b = QPushButton()
-            b.setObjectName("swatch")
-            b.setCheckable(True)
-            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            b = YarnSwatch()
             b.clicked.connect(lambda _=False, k=i: self.choose(k))
             self.yarn_buttons.append(b)
             self.yarn_bar.addWidget(b)
         for i, (b, yarn, letter, count) in enumerate(zip(self.yarn_buttons, p.palette, p.letters(), p.counts())):
-            b.setIcon(_swatch(yarn.rgb))
-            b.setIconSize(QSize(18, 18))
-            b.setText(letter or "–")
+            b.set_yarn(yarn.rgb, letter or "–", count / p.grid.size)
             b.setChecked(i == self.canvas.color)
             b.setAccessibleName(f"{letter or 'Unused'} · {yarn.name}")
             b.setToolTip(f"{yarn.name}  {yarn.hex}  ·  {count} squares" if count else
                          f"{yarn.name}  ·  Unused yarns are left out of the pattern")
+        self._describe_yarn()
         self.add_btn.setEnabled(not p.filet)
         self.add_btn.setToolTip("Filet has only filled blocks and open spaces" if p.filet else
                                 "Add a yarn for painting")
 
+    def _describe_yarn(self):
+        """Name the yarn that is being painted with, and how much of the chart it covers."""
+        if self.painter is None or self.canvas.color >= len(self.painter.palette):
+            return
+        yarn, count = self.painter.palette[self.canvas.color], self.painter.counts()[self.canvas.color]
+        name = yarn.name.removesuffix(f"({yarn.hex})").strip() or yarn.name
+        name = name[:1].upper() + name[1:]
+        self.yarn_name.setText(self.yarn_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 132))
+        self.yarn_name.setToolTip(yarn.name)
+        share = 100 * count / self.painter.grid.size
+        self.yarn_use.setText("Not used yet" if not count else
+                              f"{count:,} squares · {'<1' if share < 1 else round(share)}%")
+
     def choose(self, k):
         self.canvas.color = k
+        self._describe_yarn()
         for i, b in enumerate(self.yarn_buttons):
             b.setChecked(i == k)
-        if k < len(self.yarn_buttons):
-            self.yarns.ensureWidgetVisible(self.yarn_buttons[k], 4, 0)
+        self._reveal_yarn()
         if self.canvas.tool == "pick":
             self.set_tool("paint")
+
+    def _reveal_yarn(self, *_):
+        if self.canvas.color < len(self.yarn_buttons):
+            self.yarns.ensureWidgetVisible(self.yarn_buttons[self.canvas.color], 4, 0)
 
     def set_tool(self, key):
         self.canvas.tool = key
@@ -445,13 +465,11 @@ class PaintPanel(QWidget):
 
     def add_color(self, rgb=None, name: str | None = None) -> int | None:
         if rgb is None:
-            c = QColorDialog.getColor(parent=self, title="Pick the colour of the new yarn")
-            if not c.isValid():
+            current = self.painter.palette[self.canvas.color].rgb
+            chosen = ask_yarn(self, "New yarn to paint with", current)
+            if chosen is None:
                 return None
-            text, ok = QInputDialog.getText(self, "New yarn", "Name of this yarn (for example Cream):")
-            if not ok:
-                return None
-            rgb, name = (c.red(), c.green(), c.blue()), text.strip()
+            name, rgb = chosen
         try:
             k = self.painter.add_color(rgb, name or "")
         except ValueError as exc:

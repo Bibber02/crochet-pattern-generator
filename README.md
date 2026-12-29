@@ -570,6 +570,9 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `mcp_server.py` | `crochetgen-mcp`: the design session as MCP tools for an AI assistant |
 | `cli.py` | `crochetgen` command |
 | `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
-| `app/window.py` | The app window |
+| `app/window.py` | The app window: the 2D and 3D workspaces, their settings and the background job |
+| `app/liveview.py` | The toy taking shape while it is made, the check before and the finished toy after |
+| `app/yarncolors.py` | Yarn swatches and the dialog that adds a yarn colour |
+| `app/preview.py`, `app/widgets.py`, `app/theme.py` | Previews and pictures, shared controls, colours and icons |
 | `app/paintview.py` | The Paint the chart tab: recolour a flat chart by hand |
 | `app/__main__.py` | Starts the app; `--selftest FOLDER` checks a bundled build |

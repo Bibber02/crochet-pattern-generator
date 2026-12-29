@@ -44,6 +44,7 @@ class Snapshot:
     piece: str = ""
     parts: list | None = None  # the whole model, as the pieces it is cut into: [(V, F)]
     current: tuple = ()  # which of ``parts`` are being made now (two for a pair, e.g. legs)
+    made: dict | None = None  # part -> (V, F): the finished pieces so far, stuffed and sewn on
     version: int = 0  # changes when the shape changes
 
     @property
@@ -118,6 +119,17 @@ def show_parts(parts, labels=None) -> None:
     """The model is made in these pieces ([(V, F)], in the model's frame)."""
     if _watch is not None:
         _watch.show_parts(parts)
+
+
+def showing() -> bool:
+    """Whether someone looks at the shapes (not only a Stop button): worth preparing them for."""
+    return _watch is not None and _watch.on_update is not None
+
+
+def show_made(made) -> None:
+    """The pieces finished so far, where they go on the toy: {part: (V, F)}. A new dict each time."""
+    if _watch is not None:
+        _watch.show_made(made)
 
 
 def working_on(current, text: str) -> None:
@@ -260,12 +272,24 @@ class Watch:
         with self._lock:
             self.snap.parts = [(np.asarray(V, float), np.asarray(F, np.int64)) for V, F in parts]
             self.snap.current = ()
+            self.snap.made = {}
+        self._emit(force=True)
+
+    def show_made(self, made) -> None:
+        with self._lock:
+            self.snap.made = {int(i): (np.asarray(V, np.float32), np.asarray(F, np.int32))
+                              for i, (V, F) in made.items()}
+            self.snap.version += 1
         self._emit(force=True)
 
     def working_on(self, current, text: str) -> None:
         with self._lock:
             self.snap.current = tuple(int(i) for i in current)
             self.snap.piece = text
+            # the closest shape so far was of the piece before: never show it in this one's place
+            self.snap.score = self.snap.points = self.snap.triangles = None
+            self.snap.sims = self.snap.expected = 0
+            self.snap.version += 1
         self._emit(force=True)
 
     def begin(self, *, model=None, axes=None, piece="") -> None:

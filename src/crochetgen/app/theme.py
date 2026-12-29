@@ -118,8 +118,7 @@ QSlider#overlay::groove:horizontal { height: 4px; border-radius: 2px; background
 QSlider#overlay::sub-page:horizontal:enabled { background: #f6a965; border-radius: 2px; }
 QSlider#overlay::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: #ffbc83; }
 QSlider#overlay::handle:horizontal:disabled { background: #787e89; }
-QPushButton#swatch { padding: 5px 8px; }
-QPushButton#swatch:checked { border: 1px solid #ffad68; color: #ffcd9f; background: #49433f; }
+QLabel#yarnName { font-weight: 600; color: #f6f7fa; }
 QLabel, QCheckBox { color: #e3e6eb; }
 QLabel:disabled, QCheckBox:disabled { color: #9097a4; }
 QWidget#top, QWidget#foot { background: #191b20; }

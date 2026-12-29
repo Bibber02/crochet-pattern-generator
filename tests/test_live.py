@@ -82,6 +82,42 @@ def test_stop_reaches_helper_processes(tmp_path):
     assert w.snap.sims < 200
 
 
+def test_the_whole_toy_grows_piece_by_piece(tmp_path):
+    """Each finished piece appears where it is sewn on; watching does not change the pattern."""
+    from crochetgen.app.liveview import MADE_RGB, SIM_RGB, TODO_RGB
+    from tests.test_prepare import _animal
+
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    from crochetgen.app.liveview import LivePanel
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    s = jobs.Settings3D(model=_animal(tmp_path / "animal.stl"), height_cm=10, effort="quick")
+    snaps = []
+    out = jobs.run_3d(s, tmp_path / "a", prepared=jobs.prepare_3d(s), jobs=1, watch=live.Watch(snaps.append, interval=0.0))
+    toy = [x for x in snaps if x.parts]
+    n = len(toy[0].parts)
+    assert n >= 5 and [len(x.made) for x in toy] == sorted(len(x.made) for x in toy)
+    assert not toy[0].made and len(toy[-1].made) == n
+    for i, p in enumerate(out.finished.pieces):  # the last picture is the finished toy
+        assert np.allclose(toy[-1].made[i][0], p.V, atol=1e-4)
+    for before, now in zip(toy, toy[1:]):  # a new piece never starts with the shape of the one before
+        if now.current != before.current:
+            assert now.points is None and now.sims == 0
+    panel = LivePanel()
+    colours = set()
+    for x in toy:
+        panel.show_snapshot(x)
+        colours |= {tuple(c) for c in panel.view.panels[0].C.astype(int)}
+    assert colours == {MADE_RGB, SIM_RGB, TODO_RGB}
+    assert "Every piece is made" in panel.info.text() and panel.view.ratio == 1.0
+    panel.resize(700, 500)
+    panel.grab()
+    assert 0 <= panel.rest() <= 2000
+    del app
+    plain = jobs.run_3d(s, tmp_path / "b", prepared=jobs.prepare_3d(s), jobs=1)
+    assert plain.pattern_text == out.pattern_text
+
+
 def test_view_thins_large_meshes():
     from crochetgen.app.liveview import thin
 

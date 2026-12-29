@@ -8,6 +8,8 @@ search sends at most a few updates a second, so watching costs the search almost
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
@@ -125,6 +127,8 @@ class ShapeView(QWidget):
         self.setToolTip("Drag to rotate · Scroll to zoom · Double-click to reset")
         self._drag = None
         self._thin: dict = {}
+        self.seconds = 0.0  # how long the last drawing took
+        self.ratio = 0.5  # how much of the width the left picture gets
         self.clear()
 
     def clear(self) -> None:
@@ -238,15 +242,17 @@ class ShapeView(QWidget):
 
     def paintEvent(self, ev):
         w, h = self.width(), self.height() - 24
-        rects = [QRectF(0, 0, w / 2, h), QRectF(w / 2, 0, w / 2, h)]
+        left = round(w * self.ratio)
+        rects = [QRectF(0, 0, left, h), QRectF(left, 0, w - left, h)]
         if self.panels[0].V is None and not self.panels[0].caption:
             rects = [None, QRectF(0, 0, w, h)]
         p = QPainter(self)
         grid(p, self.rect())
         p.fillRect(0, h, w, 24, QColor("#292c33"))
         if rects[0] is not None:
-            p.fillRect(w // 2, 0, 1, self.height(), QColor("#424650"))
+            p.fillRect(left, 0, 1, self.height(), QColor("#424650"))
         p.setPen(QColor("#c7ced8"))
+        began = time.perf_counter()
         for rect, panel in zip(rects, self.panels):
             if rect is None:
                 continue
@@ -256,6 +262,7 @@ class ShapeView(QWidget):
             p.drawText(QRectF(rect.x(), rect.bottom(), rect.width(), 24), Qt.AlignmentFlag.AlignCenter,
                        self.fontMetrics().elidedText(panel.caption, Qt.TextElideMode.ElideRight,
                                                      int(rect.width()) - 12))
+        self.seconds = time.perf_counter() - began
         if self.basis is not None and w >= 460 and h >= 280:
             self._axes(p)
         p.end()
@@ -263,7 +270,9 @@ class ShapeView(QWidget):
 
 PIECE_RGB = [(230, 140, 100), (110, 160, 230), (120, 200, 120), (200, 120, 220), (240, 200, 80),
              (230, 110, 110), (140, 220, 220), (180, 180, 90)]
-OTHER_RGB = (215, 215, 220)
+TODO_RGB = (104, 110, 122)  # a piece of the toy that is still to be made
+MADE_RGB = (238, 214, 178)  # one that is finished
+TOY_FACES = 4500  # for the whole toy so far, drawn again whenever the closest shape changes
 
 
 def closeness(score: float) -> str:
@@ -286,6 +295,8 @@ def duration(seconds: float) -> str:
 
 def describe(s: Snapshot) -> str:
     """One or two lines about how far along the search is, for someone who crochets."""
+    if s.parts and not s.current and s.made and len(s.made) == len(s.parts):
+        return "Every piece is made. Sewing them together and writing the pattern."
     parts = []
     piece = f"{s.piece}: " if s.piece and "piece" in s.piece.lower() else ""
     if s.expected:
@@ -303,6 +314,11 @@ def describe(s: Snapshot) -> str:
     return line[:1].upper() + line[1:]
 
 
+_INTRO = "Comparing stuffed shapes. Stop at any time to keep the closest pattern so far."
+_INTRO_TOY = ("Your toy takes shape piece by piece: orange is being shaped now, cream is finished and grey is "
+              "still to make. Stop at any time to keep the closest pattern so far.")
+
+
 class LivePanel(QWidget):
     """Shown while a 3D pattern is being made."""
 
@@ -311,9 +327,9 @@ class LivePanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
-        intro = QLabel("Comparing stuffed shapes. Stop at any time to keep the closest pattern so far.")
-        intro.setWordWrap(True)
-        v.addWidget(intro)
+        self.intro = QLabel()
+        self.intro.setWordWrap(True)
+        v.addWidget(self.intro)
         self.view = ShapeView()
         v.addWidget(self.view, 1)
         self.info = QLabel("Starting…")
@@ -327,13 +343,12 @@ class LivePanel(QWidget):
         bar.addWidget(self.stop_btn)
         bar.addStretch(1)
         v.addLayout(bar)
-        self._version = -1
-        self._left_key = None
-        self._basis_for = None
-        self._frame = None
+        self.reset()
 
     def reset(self) -> None:
         self.view.clear()
+        self.view.ratio = 0.5
+        self.intro.setText(_INTRO)
         self.info.setText("Starting…")
         self.stop_btn.setEnabled(True)
         self.stop_btn.setText("Stop and keep closest")
@@ -341,26 +356,63 @@ class LivePanel(QWidget):
         self._left_key = None
         self._basis_for = None
         self._frame = None
+        self._toy_key = None
+        self._toy_frame = None
+        self._small: dict = {}  # thinned pieces: they stay the same for most updates
 
     def _stop(self) -> None:
         self.stop_btn.setEnabled(False)
         self.stop_btn.setText("Stopping…")
         self.stop_requested.emit()
 
+    def _thinned(self, key, V, F, most: int):
+        old = self._small.get(key)
+        if old is None or old[0] is not V:
+            old = self._small[key] = (V, thin(V, F, most))
+        return old[1]
+
+    def _show_toy(self, s: Snapshot) -> None:
+        """The whole toy as it is now: finished pieces sewn on, the closest shape so far of the piece
+        being made, and the model's own shape for what is still to come."""
+        view, made = self.view, s.made or {}
+        if self._basis_for is not s.parts:
+            allV = np.vstack([V for V, _ in s.parts])
+            view.set_basis(None, allV, upright=True)
+            self.intro.setText(_INTRO_TOY)
+            self._basis_for = s.parts
+            c = 0.5 * (allV.min(axis=0) + allV.max(axis=0))  # one frame, so the toy stays put as it changes
+            self._toy_frame = (c, float(np.linalg.norm(allV - c, axis=1).max()))
+            self._small.clear()
+        most = max(400, TOY_FACES // len(s.parts))
+        meshes = []
+        for k, (V, F) in enumerate(s.parts):
+            if k in s.current[:1] and s.points is not None:
+                meshes.append((*thin(s.points, s.triangles, most), SIM_RGB))
+            elif k in made:
+                meshes.append((*self._thinned(("made", k), *made[k], most), SIM_RGB if k in s.current else MADE_RGB))
+            else:
+                meshes.append((*self._thinned(("model", k), V, F, most), TODO_RGB))
+        n = len(made)
+        view.ratio = 1.0 if n == len(s.parts) and not s.current else 0.6  # all made: only the toy is left to see
+        view._invalidate()
+        view.set_panel(0, meshes, f"Your toy so far  ·  {n} of {len(s.parts)} pieces made", self._toy_frame, whole=True)
+
+    def rest(self) -> int:
+        """Milliseconds to wait before drawing the next update, so that watching takes only a small
+        part of one processor, however slow the computer or big the toy."""
+        return int(min(2000, 15000 * self.view.seconds))
+
     def show_snapshot(self, s: Snapshot) -> None:
         view = self.view
-        left_key = (id(s.parts) if s.parts else None, s.current, id(s.model[0]) if s.model is not None else None)
+        if s.parts:
+            key = (id(s.parts), s.current, s.version)
+            if key != self._toy_key:
+                self._toy_key = key
+                self._show_toy(s)
+        left_key = (s.current, id(s.model[0]) if s.model is not None else None)
         if left_key != self._left_key:
             self._left_key = left_key
-            if s.parts:
-                allV = np.vstack([V for V, _ in s.parts])
-                if view.basis is None or self._basis_for is not s.parts:
-                    view.set_basis(None, allV, upright=True)
-                    self._basis_for = s.parts
-                meshes = [(V, F, SIM_RGB if k in s.current else OTHER_RGB) for k, (V, F) in enumerate(s.parts)]
-                cap = f"{len(s.parts)} pieces" + (" · Current piece in orange" if s.current else "")
-                view.set_panel(0, meshes, cap)
-            elif s.model is not None:
+            if s.model is not None and not s.parts:
                 if self._basis_for is not s.model[0]:
                     view.set_basis(s.axes, s.model[0])
                     self._basis_for = s.model[0]
@@ -370,15 +422,16 @@ class LivePanel(QWidget):
                 V = s.model[0]
                 c = V.mean(axis=0)
                 self._frame = (c, float(np.linalg.norm(V - c, axis=1).max()))
-            if s.version == self._version:  # the shape needs drawing in the new frame too
-                self._version = -1
+            self._version = -1  # the shape needs drawing in the new frame too
         if s.version != self._version:
             self._version = s.version
-            if s.points is None:
+            if s.points is not None:
+                view.set_panel(1, [(s.points, s.triangles, SIM_RGB)], "This piece, closest so far" if s.parts
+                               else "Closest stuffed shape", self._frame)
+            elif s.current or not s.parts:
                 view.set_panel(1, [], "The first shapes are being tested…", self._frame)
-            else:
-                view.set_panel(1, [(s.points, s.triangles, SIM_RGB)],
-                               "Closest stuffed shape", self._frame)
+            elif s.made:
+                view.set_panel(1, [], "Every piece is made")
         self.info.setText(describe(s))
 
 

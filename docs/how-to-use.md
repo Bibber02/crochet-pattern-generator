@@ -51,23 +51,30 @@ to a different tab or workspace, click **Show progress** to return to the job.
 - **2D Chart** has six steps. Once the colours and stitches are in place,
   **Chart preview** shows the grid while the app checks the instructions and
   writes the files. Steps can take different amounts of time.
-- **3D Amigurumi** shows the closest shape so far in **Watch it work**.
+- **3D Amigurumi** shows the toy itself taking shape in **Watch it work**. Pieces that
+  are finished appear stuffed and sewn on in cream, the piece being shaped now is orange
+  and changes each time the app finds a closer shape, and grey pieces are still to make.
   The count shows how many shapes have been tested for the current piece.
   A search can finish before reaching the upper limit.
+
+Watching uses little of your computer. The app draws less often when drawing is slow,
+and not at all while you look at another tab. The pattern is the same either way.
 
 ### Chart settings
 
 - **Technique** controls how the picture is crocheted. *Graphgan* has one
   square per stitch. *Corner to corner* is worked in small tiles from one corner.
   *Tapestry* carries the other colours inside the stitches. *Filet* is lace in one
-  colour.
+  colour: the dark parts of a photo, or the lines of a drawing, become filled squares.
 - Set **Width** in centimetres and **Max colours** to the most yarn colours you want to use.
-- Under **Image type**, *Drawing, cartoon or logo* gives every clearly
+- Under **Image type**, *See for itself* lets the app look at the picture and choose
+  between the two types below. The report says which it took. If that is not the right one,
+  choose it here. *Drawing, cartoon or logo* gives every clearly
   different colour its own yarn, even a small one like a red cape or an eye, draws lines
   evenly and keeps every colour inside its lines. The report tells how wide the lines are:
   when they come out much thicker than in the picture, or are left out because the chart is
-  too small for them, a bigger piece or thinner yarn helps. *Photo or painting* spends the
-  colours on shading instead and keeps soft edges soft. If a colour you expected is missing,
+  too small for them, a bigger piece or thinner yarn helps. *Photo or painting* follows the
+  shading, in clean areas that are pleasant to work. If a colour you expected is missing,
   try one more colour.
 - **Smooth edges with varying stitch heights** (graphgan only) works the
   rows in half double crochet (hdc). Along outlines, some stitches become a double
@@ -81,7 +88,9 @@ to a different tab or workspace, click **Show progress** to return to the job.
 The finished chart opens in **Paint the chart**. Return to this tab whenever you
 want to make changes.
 
-1. Choose a yarn swatch or **Add colour…**. For filet, choose a filled block or an
+1. Click a yarn. Its letter is the one in the pattern, and the bar below it shows how
+   much of the chart it covers. **Add colour…** opens a colour wheel with common yarn
+   shades, where you can also type a colour code and a name. For filet, choose a filled block or an
    open space. Right-click a stitch or use **Pick** to select its yarn.
 2. Click or drag to paint stitches. Change **Brush** to paint a wider area, or
    use **Fill** to recolour a connected patch. Use **Undo** and **Redo** to
@@ -112,18 +121,18 @@ for an egg, oval, cone or cylinder.
   work, and can mean working with thread. *Big* is quick to make, with less detail. When you
   choose your own yarn or hook in **Yarn & hook**, that decides the stitch size and this setting is
   switched off.
-- **Accuracy** controls how long the app searches for the closest pattern. *Normal*
-  takes 1 to 6 minutes, longer for a bigger toy. *Thorough* takes 3 to 4 times as long and is rarely visibly better.
+- **Accuracy** controls how many corrections the app tries on each piece. *Normal*
+  takes a minute or two, longer for a bigger toy. *Thorough* takes a few minutes and is rarely visibly better.
 - **Simulation** defaults to *Classic*. Choose *Yarn model* for the experimental
   pressure and fabric simulation. Start with *regular stuffing*. Choose *light*
   for less filling or *firm* for a fuller shape. Make a gauge swatch first.
   The report gives average and peak stretch in the spacing between stitches.
   If the fabric starts to gap while stuffing, add less filling and check the shape
   before sewing. These levels are estimates and depend on the yarn and filling.
-- **Try short rows for bends** lets the app add extra stitches on one side of
-  a part, for example along the outside of a curved tail. This experimental
-  option takes longer and can make the instructions more involved. It is
-  off by default. For a painted model, select *One colour* to use it.
+- **Try short rows for bends** lets the app look for more places to add extra stitches
+  on one side of a part. Where a leg, a tail or a neck clearly bends, the app already puts
+  short rows on the outside of the bend. This experimental option takes longer and can make
+  the instructions more involved. It is off by default. For a painted model, select *One colour* to use it.
 - **Preparation** adapts 3D models for crochet. Models made for screens and 3D printers
   often come in loose or overlapping parts (paws floating
   just under the legs, a head pushed into a body) and have details far smaller than a
@@ -139,14 +148,13 @@ for an egg, oval, cone or cylinder.
   preparation setting or size. The text below the picture says how big the stitches
   will be and about how many there are. If the thinnest part would get too few stitches to
   look right, it also says how big the toy should be instead.
-- While an amigurumi is being made, the **Watch it work** tab shows your model next to
-  the closest crocheted shape found so far (simulated and stuffed), how many patterns
+- While an amigurumi is being made, the **Watch it work** tab shows the toy so far next to
+  the closest shape found for the current piece (simulated and stuffed), how many patterns
   have been tested and about how long is left. Drag the shapes to turn them. If the
   shape already looks good enough, press **Stop and keep closest**. The app
   finishes the patterns it is testing at that moment and gives you the closest one.
-  The *Yarn & accuracy* tab then says that it was stopped early. For a toy made in
-  pieces, the left picture shows all the pieces, with the one being made right now in
-  colour.
+  The *Yarn & accuracy* tab then says that it was stopped early. A toy made in one
+  piece shows your model on the left instead.
 
 ### Yarn & hook
 

@@ -7,6 +7,7 @@ text, the report, and the pictures to preview (most useful first).
 
 from __future__ import annotations
 
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -243,6 +244,8 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=
 def _friendly(msg: str) -> str:
     """Progress lines from the library, shortened for a status bar."""
     m = msg.strip()
+    if done := re.match(r"\d+ rounds, score .*\((\d+) simulations\)", m):
+        return f"Kept the closest of {done[1]} shapes"
     if m.startswith("trying") and "start point" in m:
         return "Trying where to start the magic ring"
     if m.startswith("writing it row by row"):
