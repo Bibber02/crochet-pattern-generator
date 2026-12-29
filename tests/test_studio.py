@@ -255,3 +255,39 @@ def test_save_and_resume(studio, tmp_path):
     assert [r.produces() for r in st.now.rows] == saved
     assert [s.label for s in st.now.spots] == ["eye"]
     assert isinstance(Pattern(st.now.rows), Pattern)
+
+
+# ------------------------------------------------------------------ prepare first, remake, review
+
+def test_prepare_first_then_make_from_it(tmp_path):
+    from crochetgen.draft3d import prepare_file
+
+    p = tmp_path / "horns.stl"
+    _radial(_horns, sub=4).export(p)
+    draft = prepare_file(p, height_cm=8, prepare="none")
+    text = draft.describe()
+    assert "Pieces the pattern will have" in text and "A " in text and "make 2" in text
+    img = draft.picture(160)
+    assert img.width > 300 and img.height > 300
+    st = Studio.from_draft(draft, effort="quick")
+    assert set(st.pieces) == set(draft.letters.values())
+    assert st.settings["height_cm"] == 8 and st.settings["prepare"] == "none"
+
+
+def test_remake_makes_a_new_version_that_undo_takes_back(studio):
+    out = studio.remake("b", effort="quick", method="geodesic", why="try the round search")
+    st = studio.pieces["B"]
+    assert "made again by the generator" in out and st.at == 1 and st.now.why == "try the round search"
+    _ok(studio, "B")
+    studio.undo("B")
+    assert st.at == 0
+    with pytest.raises(EditError, match="method"):
+        studio.remake("B", method="sideways")
+
+
+def test_review_ranks_what_to_fix_and_says_what_is_left(studio):
+    text = studio.review()
+    assert text.startswith("To look at next")
+    assert "Not done yet" in text and "save" in text and "no eyes are marked" in text
+    studio.edit("A", [{"op": "mark", "label": "eye", "round": 8, "stitch": 3}])
+    assert "no eyes are marked" not in studio.review()
