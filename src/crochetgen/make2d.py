@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +23,21 @@ from .yarn import (PURPOSES, WEIGHTS, YarnPlan, YarnSetup, amounts_lines, neares
                    technique_gauge)
 
 TECHNIQUES = ("graphgan", "c2c", "tapestry", "tapestry-round", "filet")
+
+
+class Stage2D(Enum):
+    """Milestones in a full chart export. No estimate of how long each takes."""
+
+    READ = "Reading the picture"
+    SIZE = "Planning the size and yarn"
+    COLOURS = "Choosing colours and placing stitches"
+    ROWS = "Writing and checking the instructions"
+    CHART = "Drawing the printable chart"
+    PDF = "Saving the PDF"
+
+
+Progress2D = Callable[[Stage2D, Chart | None], None]
+
 
 DEFAULT_GAUGE.setdefault("tapestry", Gauge(16, 18))  # sc with carried yarn; often a little taller
 DEFAULT_GAUGE.setdefault("tapestry-round", Gauge(16, 18))
@@ -108,9 +125,12 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             yarn: YarnUse | None = None, lean: float = 0.0, invert: bool = False,
             style: str | None = None, smooth_edges: bool = False,
             yarn_setup: YarnSetup | None = None,
-            out_dir: str | Path | None = None, pdf: bool = True) -> Result2D:
+            out_dir: str | Path | None = None, pdf: bool = True,
+            on_progress: Progress2D | None = None) -> Result2D:
     """Picture to pattern files.
 
+    A progress observer receives stage changes, with the read-only chart at the start
+    of the instructions stage. There is no extra rendering or per-stitch work.
     ``style``: 'drawing' or 'photo' (see ``chart2d``), or 'auto' (the default): see ``style2d``.
     ``smooth_edges`` (graphgan only): hdc rows with sc and dc along outlines, see ``edges2d``.
     ``yarn_setup``: the crocheter's yarn, strands and hook (anything left as None is
@@ -121,7 +141,11 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     if smooth_edges and technique != "graphgan":
         raise ValueError("smooth edges work for graphgan only (rows of one colour per stitch, worked flat)")
     name = name or Path(image_path).stem
+    if on_progress:
+        on_progress(Stage2D.READ, None)
     image = load_image(image_path)
+    if on_progress:
+        on_progress(Stage2D.SIZE, None)
     asked, style = style, picture_style(style, image)
     size = dict(cols=cols, rows=rows, width_cm=width_cm, height_cm=height_cm)
     plan = None
@@ -143,6 +167,8 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     if technique.startswith("tapestry") and max_colors_per_row is None:
         max_colors_per_row = 3  # more carried strands make thick, stiff fabric
 
+    if on_progress:
+        on_progress(Stage2D.COLOURS, None)
     if technique == "filet":
         chart = make_filet_chart(image, gauge, invert=invert, min_patch=min_patch, style=style, **size)
     else:
@@ -154,13 +180,15 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     job = Job2D(technique, name, hand, terms, corner if technique == "c2c" else None, lean, yarn, plan, image, yarns,
                 min_patch, min_run, max_colors_per_row, max_changes_per_row,
                 None if technique == "filet" else STYLE_NOTE[style] + (STYLE_SEEN if asked != style else ""))
-    return write_2d(chart, job, out_dir, pdf=pdf)
+    return write_2d(chart, job, out_dir, pdf=pdf, on_progress=on_progress)
 
 
 def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf: bool = True,
-             painted: int = 0) -> Result2D:
+             painted: int = 0, on_progress: Progress2D | None = None) -> Result2D:
     """The pattern, report and files for a chart (made by ``make_2d``, or recoloured by hand since:
     ``painted`` stitches changed)."""
+    if on_progress:
+        on_progress(Stage2D.ROWS, chart)
     technique, name, hand, terms, corner, lean = job.technique, job.name, job.hand, job.terms, job.corner, job.lean
     yarn, plan, image, yarns = job.yarn, job.plan, job.image, job.yarns
     in_round = technique == "tapestry-round"
@@ -197,6 +225,8 @@ def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf
     if plan is not None:
         report = _with_plan(report, chart, technique, plan, yarn, image, yarns)
     if out_dir is not None:
+        if on_progress:
+            on_progress(Stage2D.CHART, None)
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         (out / "pattern.txt").write_text(text, encoding="utf-8")
@@ -205,6 +235,8 @@ def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf
                    c2c_corner=c2c_corner)
         render_svg(chart, out / "chart.svg", square=square)
         if pdf:
+            if on_progress:
+                on_progress(Stage2D.PDF, None)
             write_pdf(out / "pattern.pdf", chart, name=name, report=report, instructions=text,
                       row_starts=starts, square=square, c2c_corner=c2c_corner)
     return Result2D(chart, text, report, problems, yarn_m, plan, job)

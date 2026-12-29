@@ -8,16 +8,17 @@ yarns and undo, and says when the pattern has changed so the window can show it 
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QFrame, QSlider, QHBoxLayout, QInputDialog, QLabel,
-                               QPushButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QLabel,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QWidget)
 
 from ..recolor2d import Painter
-from . import theme
-from .widgets import FlowLayout, mark, segmented
+from .theme import CANVAS, MUTED, button
+from .widgets import bar, stack
+from .yarncolors import YarnSwatch, ask_yarn
 
-TOOLS = {"paint": "Paint squares", "fill": "Fill a patch", "pick": "Pick a colour"}
+TOOLS = {"paint": "Paint", "fill": "Fill", "pick": "Pick"}
 MARGIN_L, MARGIN_T = 34, 18  # room for the row and stitch numbers
 
 
@@ -32,6 +33,7 @@ class ChartCanvas(QWidget):
     under the mouse; Ctrl + wheel: zoom."""
 
     stroke_done = Signal()  # a change was finished (mouse released)
+    zoom_requested = Signal(float, QPoint)
     picked = Signal(int)  # a yarn was picked from the chart
     hovered = Signal(str)  # what is under the mouse, in words
 
@@ -39,6 +41,7 @@ class ChartCanvas(QWidget):
         super().__init__(parent)
         self.painter: Painter | None = None
         self.cell = 12.0  # width of a square on screen, px
+        self.fitting = True
         self.aspect = 1.0  # height / width of a stitch
         self.tool = "paint"
         self.color = 0
@@ -48,6 +51,8 @@ class ChartCanvas(QWidget):
         self.picture_opacity = 0.45
         self._last: tuple[int, int] | None = None
         self._busy = False
+        self._pos = None
+        self._modified = False
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # clicking keeps the focus here, so nothing scrolls away
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -56,6 +61,8 @@ class ChartCanvas(QWidget):
     # ---------------------------------------------------------------- setup
     def set_painter(self, painter: Painter, aspect: float, picture: QImage | None = None) -> None:
         self.painter, self.aspect, self.picture = painter, aspect, picture
+        self._busy = False
+        self._pos = self._last = None
         self.fit(QSize(900, 600))
 
     def fit(self, room: QSize) -> None:
@@ -64,12 +71,14 @@ class ChartCanvas(QWidget):
         p = self.painter
         w = (room.width() - MARGIN_L - 10) / p.cols
         h = (room.height() - MARGIN_T - 10) / (p.rows * self.aspect)
-        self.set_cell(max(3.0, min(w, h, 30.0)))
+        self.set_cell(min(w, h, 48.0))
+        self.fitting = True
 
     def set_cell(self, cell: float) -> None:
-        self.cell = float(np.clip(cell, 2.0, 60.0))
+        self.fitting = False
+        self.cell = float(np.clip(cell, 0.1, 80.0))
         self.updateGeometry()
-        self.adjustSize()
+        self.resize(self.sizeHint())
         self.update()
 
     def sizeHint(self) -> QSize:
@@ -109,37 +118,47 @@ class ChartCanvas(QWidget):
             return
         if ev.button() != Qt.MouseButton.LeftButton:
             return
+        self._pos = rc
         self.painter.begin()
         self._busy = True
         if self.tool == "fill":
-            self.painter.fill(*rc, self.color)
+            self._modified = bool(self.painter.fill(*rc, self.color))
         else:
-            self.painter.paint(self._brush_cells(*rc), self.color)
+            self._modified = bool(self.painter.paint(self._brush_cells(*rc), self.color))
         self._last = rc
         self.update()
 
     def mouseMoveEvent(self, ev):
         rc = self.cell_at(ev.position())
-        if rc is not None and self.painter is not None:
-            self.hovered.emit(self.describe(*rc))
+        if rc != self._pos:
+            self._pos = rc
+            self.hovered.emit(self.describe(*rc) if rc else "")
+            self.update()
         if not self._busy or self.tool != "paint" or rc is None or rc == self._last:
             return
         cells = [x for a in self._line(self._last, rc) for x in self._brush_cells(*a)]
         if self.painter.paint(cells, self.color):
+            self._modified = True
             self.update()
         self._last = rc
 
     def mouseReleaseEvent(self, ev):
-        if not self._busy:
+        if not self._busy or ev.button() != Qt.MouseButton.LeftButton:
             return
         self._busy = False
         self._last = None
         self.painter.end()
-        self.stroke_done.emit()
+        if self._modified:
+            self.stroke_done.emit()
+
+    def leaveEvent(self, ev):
+        self._pos = None
+        self.hovered.emit("")
+        self.update()
 
     def wheelEvent(self, ev):
         if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.set_cell(self.cell * (1.15 if ev.angleDelta().y() > 0 else 1 / 1.15))
+            self.zoom_requested.emit(1.15 if ev.angleDelta().y() > 0 else 1 / 1.15, ev.position().toPoint())
             ev.accept()
         else:
             ev.ignore()
@@ -147,13 +166,12 @@ class ChartCanvas(QWidget):
     def describe(self, r: int, c: int) -> str:
         p = self.painter
         yarn = p.palette[int(p.grid[r, c])]
-        letter = p.letters()[int(p.grid[r, c])]
-        return f"Row {p.rows - r} from the bottom, square {c + 1} from the left: {letter} {yarn.name}"
+        return f"Row {p.rows - r}   ·   Column {c + 1}   ·   {yarn.name}"
 
     # ---------------------------------------------------------------- drawing
     def paintEvent(self, ev):
         q = QPainter(self)
-        q.fillRect(self.rect(), QColor(theme.current.surface))
+        q.fillRect(self.rect(), QColor(CANVAS))
         p = self.painter
         if p is None:
             q.end()
@@ -168,7 +186,7 @@ class ChartCanvas(QWidget):
             q.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             q.drawImage(area, self.picture)
             q.setOpacity(1.0)
-        if cw >= 6:  # grid lines, darker every 10 stitches
+        if min(cw, ch) >= 5:  # grid lines, darker every 10 stitches
             thin, thick = QPen(QColor(0, 0, 0, 40)), QPen(QColor(0, 0, 0, 110))
             for c in range(p.cols + 1):
                 q.setPen(thick if c % 10 == 0 else thin)
@@ -178,15 +196,24 @@ class ChartCanvas(QWidget):
                 q.setPen(thick if (p.rows - r) % 10 == 0 else thin)
                 y = int(round(MARGIN_T + r * ch))
                 q.drawLine(area.left(), y, area.right(), y)
-        q.setPen(QColor(theme.current.muted))
+        if self._pos is not None and self.tool == "paint":
+            r, c = self._pos
+            k = self.brush
+            x = round(MARGIN_L + (c - k // 2) * cw)
+            y = round(MARGIN_T + (r - k // 2) * ch)
+            box = QRect(x, y, round(cw * k), round(ch * k)).intersected(area)
+            for ink, width in (("#15171b", 3), ("#fff7e8", 1)):
+                q.setPen(QPen(QColor(ink), width))
+                q.drawRect(box)
+        q.setPen(QColor(MUTED))
         f = q.font()
         f.setPointSize(7)
         q.setFont(f)
-        step = 10 if ch < 12 else 5
+        step = max(5, int(np.ceil(16 / (5 * ch))) * 5)
         for n in range(step, p.rows + 1, step):  # row numbers from the bottom, as in the chart
             y = MARGIN_T + (p.rows - n) * ch
             q.drawText(QRect(0, int(y), MARGIN_L - 4, int(max(ch, 10))), Qt.AlignmentFlag.AlignRight, str(n))
-        step = 10 if cw < 12 else 5
+        step = max(5, int(np.ceil(34 / (5 * cw))) * 5)
         for n in range(step, p.cols + 1, step):
             x = MARGIN_L + (n - 1) * cw
             q.drawText(QRect(int(x - 10), 0, int(cw + 20), MARGIN_T - 2),
@@ -194,233 +221,262 @@ class ChartCanvas(QWidget):
         q.end()
 
 
-def _swatch(rgb, size: int = 18) -> QIcon:
-    pix = QPixmap(size, size)
-    pix.fill(QColor(*[int(v) for v in rgb]))
-    q = QPainter(pix)
-    q.setPen(QColor(60, 60, 60))
-    q.drawRect(0, 0, size - 1, size - 1)
-    q.end()
-    return QIcon(pix)
-
-
 class PaintPanel(QWidget):
-    """Shown with a flat pattern: recolour its chart. ``changed`` is sent after every stroke,
-    undo and redo; the window then writes the pattern again."""
+    """One editable chart, kept alive while the 3D workspace is in use."""
 
     changed = Signal()
-    settings_changed = Signal()  # the overlay was switched or made stronger, to remember
+    settings_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(10)
-        intro = QLabel("Fine-tune the chart by hand: pick a yarn, then click or drag over the squares. "
-                       "The written pattern, the yarn amounts, the chart and the PDF follow your changes. "
-                       "Right-click a square to pick its colour; hold Ctrl and scroll to zoom.")
-        intro.setObjectName("panelIntro")
-        intro.setWordWrap(True)
-        v.addWidget(intro)
+        self.painter: Painter | None = None
+        self.canvas = ChartCanvas()
+        self.changed_count = 0
+        self.yarn_buttons: list[QPushButton] = []
+        layout = stack(self)
 
-        bar = QFrame()
-        bar.setObjectName("toolbar")
-        tools = FlowLayout(bar, spacing=8)
-        tools.setContentsMargins(10, 8, 10, 8)
+        tools, row = bar("tools", 10)
         self.tool_group = QButtonGroup(self)
         self.tool_buttons = {}
-        seg = []
-        for key, text in TOOLS.items():
-            b = QToolButton()
-            b.setText(text)
+        for key, title in TOOLS.items():
+            b = QPushButton(title)
             b.setCheckable(True)
-            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            b.setObjectName("type")
+            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            b.clicked.connect(lambda _=False, key=key: self.set_tool(key))
             self.tool_group.addButton(b)
             self.tool_buttons[key] = b
-            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
-            seg.append(b)
-        self.tool_buttons["paint"].setChecked(True)
-        tools.addWidget(segmented(seg))
-        brush = QWidget()
-        bh = QHBoxLayout(brush)
-        bh.setContentsMargins(0, 0, 0, 0)
-        bh.addWidget(QLabel("Brush"))
+            row.addWidget(b)
+        self.tool_buttons["paint"].setToolTip("Click or drag to recolour stitches")
+        self.tool_buttons["fill"].setToolTip("Fill a connected patch of one colour")
+        self.tool_buttons["pick"].setToolTip("Sample a colour from the chart · Right-click")
         self.brush = QSpinBox()
         self.brush.setRange(1, 9)
-        self.brush.setSuffix(" square(s) wide")
-        self.brush.setMaximumWidth(160)
+        self.brush.setMinimumHeight(28)
+        self.brush.setAccessibleName("Brush width in stitches")
         self.brush.valueChanged.connect(lambda n: setattr(self.canvas, "brush", n))
-        bh.addWidget(self.brush)
-        tools.addWidget(brush)
-        self.undo_btn, self.redo_btn = QPushButton("Undo"), QPushButton("Redo")
-        self.undo_btn.setToolTip("Undo (Ctrl+Z)")
-        self.redo_btn.setToolTip("Redo (Ctrl+Y)")
+        row.addWidget(QLabel("Brush"))
+        row.addWidget(self.brush)
+        row.addStretch()
+        self.undo_btn = button("", "undo", "Undo (Ctrl+Z)")
+        self.redo_btn = button("", "redo", "Redo (Ctrl+Y)")
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn.clicked.connect(self.redo)
-        tools.addWidget(segmented([self.undo_btn, self.redo_btn]))
-        zoom_out, zoom_in, fit = QPushButton("−"), QPushButton("+"), QPushButton("Fit")
-        zoom_out.setToolTip("Smaller squares")
-        zoom_in.setToolTip("Bigger squares")
-        fit.setToolTip("Show the whole chart")
-        zoom_out.clicked.connect(lambda: self.canvas.set_cell(self.canvas.cell / 1.25))
-        zoom_in.clicked.connect(lambda: self.canvas.set_cell(self.canvas.cell * 1.25))
-        fit.clicked.connect(lambda: self.canvas.fit(self.scroll.viewport().size()))
-        tools.addWidget(segmented([zoom_out, zoom_in, fit]))
-        overlay = QWidget()
-        oh = QHBoxLayout(overlay)
-        oh.setContentsMargins(0, 0, 0, 0)
-        self.show_picture = QCheckBox("Overlay the picture")
-        self.show_picture.setToolTip("Lay your picture over the chart to compare the two (O)")
-        self.show_picture.toggled.connect(self._toggle_picture)
-        self.picture_strength = QSlider(Qt.Orientation.Horizontal)
-        self.picture_strength.setRange(10, 90)
-        self.picture_strength.setValue(45)
-        self.picture_strength.setFixedWidth(110)
-        self.picture_strength.setEnabled(False)
-        self.picture_strength.setToolTip("How strongly the picture shows over the chart")
-        self.picture_strength.valueChanged.connect(self._picture_strength)
-        self.strength_label = QLabel("45%")
-        self.strength_label.setProperty("hint", True)
-        self.strength_label.setFixedWidth(34)
-        oh.addWidget(self.show_picture)
-        oh.addWidget(self.picture_strength)
-        oh.addWidget(self.strength_label)
-        tools.addWidget(overlay)
-        for b in seg + [self.undo_btn, self.redo_btn, zoom_out, zoom_in, fit, self.show_picture]:
-            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        v.addWidget(bar)
+        row.addWidget(self.undo_btn)
+        row.addWidget(self.redo_btn)
+        layout.addWidget(tools)
 
-        yarns = QWidget()
-        self.yarn_bar = FlowLayout(yarns, spacing=6)
-        v.addWidget(yarns)
+        palette, row = bar("", 10)
+        row.setSpacing(12)
+        now = QWidget()
+        now.setFixedWidth(136)
+        about = stack(now, 2)
+        self.yarn_name, self.yarn_use = QLabel(), QLabel()
+        self.yarn_name.setObjectName("yarnName")
+        self.yarn_use.setObjectName("hint")
+        about.addStretch()
+        for label in (self.yarn_name, self.yarn_use):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            about.addWidget(label)
+        about.addStretch()
+        row.addWidget(now)
+        self.yarns = QScrollArea()
+        self.yarns.setWidgetResizable(True)
+        self.yarns.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.yarns.setFixedHeight(68)  # the swatches, and a scroll bar when there are many
+        holder, self.yarn_bar = bar()
+        self.yarn_bar.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.yarns.setWidget(holder)
+        # also once a yarn that was just added has its place
+        self.yarns.horizontalScrollBar().rangeChanged.connect(
+            self._reveal_yarn, Qt.ConnectionType.QueuedConnection)
+        row.addWidget(self.yarns, 1)
+        self.add_btn = button("Add colour…", "plus", "Add a yarn for painting")
+        self.add_btn.clicked.connect(lambda: self.add_color())
+        row.addWidget(self.add_btn)
+        layout.addWidget(palette)
 
-        self.canvas = ChartCanvas()
         self.scroll = QScrollArea()
-        self.scroll.setObjectName("chartScroll")
+        self.scroll.viewport().setObjectName("paintboard")
         self.scroll.setWidget(self.canvas)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        v.addWidget(self.scroll, 1)
-        self.where = QLabel(" ")
-        self.where.setProperty("hint", True)
-        v.addWidget(self.where)
-        self.info = QLabel("")
-        self.info.setWordWrap(True)
-        self.info.setMinimumHeight(2 * self.info.fontMetrics().lineSpacing() + 4)  # the chart keeps its size
-        v.addWidget(self.info)
+        layout.addWidget(self.scroll, 1)
+        status, row = bar("", 10)
+        self.where = QLabel()
+        self.where.setObjectName("hint")
+        self.where.setTextFormat(Qt.TextFormat.PlainText)
+        self.where.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.info = QLabel()
+        self.info.setObjectName("hint")
+        row.addWidget(self.where, 1)
+        row.addWidget(self.info)
+        layout.addWidget(status)
+
+        footer, row = bar("tools", 10)
+        self.show_picture = QCheckBox("Overlay original")
+        self.show_picture.setToolTip("Show the original image over the stitches (O)")
+        self.show_picture.toggled.connect(self._toggle_picture)
+        self.picture_strength = QSlider(Qt.Orientation.Horizontal)
+        self.picture_strength.setObjectName("overlay")
+        self.picture_strength.setRange(0, 100)
+        self.picture_strength.setValue(45)
+        self.picture_strength.setEnabled(False)
+        self.picture_strength.setMaximumWidth(172)
+        self.picture_strength.setAccessibleName("Original image opacity")
+        self.picture_strength.valueChanged.connect(self._picture_strength)
+        self.strength_label = QLabel("45%")
+        self.strength_label.setMinimumWidth(40)
+        row.addWidget(self.show_picture)
+        row.addWidget(self.picture_strength, 1)
+        row.addWidget(self.strength_label)
+        row.addStretch()
+        for title, symbol, tip, action in (
+            ("", "minus", "Zoom out", lambda: self._zoom(1 / 1.25)),
+            ("", "plus", "Zoom in · Ctrl+scroll", lambda: self._zoom(1.25)),
+            ("Fit", "fit", "Show the whole chart", self._fit),
+        ):
+            b = button(title, symbol, tip)
+            b.setFlat(True)
+            b.clicked.connect(action)
+            row.addWidget(b)
+        layout.addWidget(footer)
 
         self.canvas.stroke_done.connect(self._after_change)
+        self.canvas.zoom_requested.connect(self._zoom)
         self.canvas.picked.connect(self.choose)
-        self.canvas.hovered.connect(self.where.setText)
+        self.canvas.hovered.connect(self._hovered)
         QShortcut(QKeySequence.StandardKey.Undo, self, self.undo)
         QShortcut(QKeySequence.StandardKey.Redo, self, self.redo)
-        QShortcut(QKeySequence("O"), self, lambda: self.show_picture.isEnabled() and self.show_picture.toggle())
-        self.painter: Painter | None = None
-        self.yarn_buttons: list[QPushButton] = []
+        QShortcut(QKeySequence("O"), self, self.show_picture.toggle)
 
-    # ---------------------------------------------------------------- setup
-    def show_chart(self, chart, picture_path: str | None = None, square: bool = False) -> None:
+    def _hovered(self, text):
+        self.where.setText(text or "Drag to paint   ·   Right-click to pick")
+
+    def show_chart(self, chart, picture: np.ndarray, square: bool = False):
         from ..render import cell_size
 
         self.painter = Painter(chart)
         cw, ch = cell_size(chart, 20, square)
-        picture = QImage(picture_path) if picture_path else None
-        if picture is not None and picture.isNull():
-            picture = None
-        self.show_picture.setEnabled(picture is not None)
-        self.picture_strength.setEnabled(picture is not None and self.show_picture.isChecked())
-        self.canvas.set_painter(self.painter, ch / cw, picture)
+        # Use the same rotated, alpha-composited image as the generator. A later
+        # file selection must never replace the reference for an existing chart.
+        self.canvas.set_painter(self.painter, ch / cw, _qimage(picture))
+        self.set_tool("paint")
         self.choose(0)
         self._refresh()
+        self._hovered("")
+        if self.isVisible():
+            self._fit()
 
-    def _toggle_picture(self, on: bool) -> None:
+    def _zoom(self, factor, point=None):
+        # Keep the stitch under the cursor (or the centre for the +/- buttons) in place.
+        viewport = self.scroll.viewport()
+        if point is None:
+            point = self.canvas.mapFrom(viewport, viewport.rect().center())
+        before = self.canvas.mapTo(viewport, point)
+        old = self.canvas.cell
+        self.canvas.set_cell(old * factor)
+        origin = QPoint(MARGIN_L, MARGIN_T)
+        target = origin + (point - origin) * (self.canvas.cell / old)
+        delta = self.canvas.mapTo(viewport, target) - before
+        for scrollbar, shift in ((self.scroll.horizontalScrollBar(), delta.x()),
+                           (self.scroll.verticalScrollBar(), delta.y())):
+            scrollbar.setValue(scrollbar.value() + shift)
+
+    def _fit(self):
+        self.canvas.fit(self.scroll.maximumViewportSize())
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self.canvas.fitting:
+            self._fit()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self.canvas.fitting:
+            self._fit()
+
+    def _toggle_picture(self, on):
         self.canvas.show_picture = on
         self.picture_strength.setEnabled(on)
         self.canvas.update()
         self.settings_changed.emit()
 
-    def _picture_strength(self, value: int) -> None:
+    def _picture_strength(self, value):
         self.canvas.picture_opacity = value / 100
         self.strength_label.setText(f"{value}%")
         self.canvas.update()
         self.settings_changed.emit()
 
-    def showEvent(self, ev):
-        super().showEvent(ev)
-        if self.painter is not None and not getattr(self, "_fitted", False):
-            self._fitted = True
-            self.canvas.fit(self.scroll.viewport().size())
-
-    # ---------------------------------------------------------------- yarns
-    def _rebuild_yarns(self) -> None:
+    def _rebuild_yarns(self):
         p = self.painter
-        if len(self.yarn_buttons) == len(p.palette):  # the usual case after a stroke: change the buttons in place
-            for i, (b, yarn, L, n) in enumerate(zip(self.yarn_buttons, p.palette, p.letters(), p.counts())):
-                b.setIcon(_swatch(yarn.rgb))
-                b.setText(f"{L or '–'}  {yarn.name}")
-                b.setChecked(i == self.canvas.color)
-                b.setToolTip(f"{n} squares" if n else "Not used at the moment: left out of the pattern")
-            return
-        fw = QApplication.focusWidget()
-        if fw is not None and self.yarn_bar.parentWidget() is not None and self.yarn_bar.parentWidget().isAncestorOf(fw):
-            self.canvas.setFocus()  # not left to Qt, which would move it to whatever comes next
-        while self.yarn_bar.count():
-            item = self.yarn_bar.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        self.yarn_buttons = []
-        p = self.painter
-        letters, counts = p.letters(), p.counts()
-        for i, (yarn, L, n) in enumerate(zip(p.palette, letters, counts)):
-            b = QPushButton(_swatch(yarn.rgb), f"{L or '–'}  {yarn.name}")
-            b.setIconSize(QSize(16, 16))
-            b.setCheckable(True)
-            b.setChecked(i == self.canvas.color)
-            b.setToolTip(f"{n} squares" if n else "Not used at the moment: left out of the pattern")
+        while len(self.yarn_buttons) > len(p.palette):
+            b = self.yarn_buttons.pop()
+            self.yarn_bar.removeWidget(b)
+            b.hide()
+            b.deleteLater()
+        while len(self.yarn_buttons) < len(p.palette):
+            i = len(self.yarn_buttons)
+            b = YarnSwatch()
             b.clicked.connect(lambda _=False, k=i: self.choose(k))
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-            self.yarn_bar.addWidget(b)
             self.yarn_buttons.append(b)
-        add = QPushButton("Add colour…")
-        add.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        add.setEnabled(not p.filet)
-        add.setToolTip("Filet has filled blocks and open spaces only" if p.filet else
-                       "Paint with a yarn the chart does not have yet")
-        add.clicked.connect(self.add_color)
-        mark(add, flat=True)
-        self.yarn_bar.addWidget(add)
-        self.yarn_bar.invalidate()
+            self.yarn_bar.addWidget(b)
+        for i, (b, yarn, letter, count) in enumerate(zip(self.yarn_buttons, p.palette, p.letters(), p.counts())):
+            b.set_yarn(yarn.rgb, letter or "–", count / p.grid.size)
+            b.setChecked(i == self.canvas.color)
+            b.setAccessibleName(f"{letter or 'Unused'} · {yarn.name}")
+            b.setToolTip(f"{yarn.name}  {yarn.hex}  ·  {count} squares" if count else
+                         f"{yarn.name}  ·  Unused yarns are left out of the pattern")
+        self._describe_yarn()
+        self.add_btn.setEnabled(not p.filet)
+        self.add_btn.setToolTip("Filet has only filled blocks and open spaces" if p.filet else
+                                "Add a yarn for painting")
 
-    def choose(self, k: int) -> None:
+    def _describe_yarn(self):
+        """Name the yarn that is being painted with, and how much of the chart it covers."""
+        if self.painter is None or self.canvas.color >= len(self.painter.palette):
+            return
+        yarn, count = self.painter.palette[self.canvas.color], self.painter.counts()[self.canvas.color]
+        name = yarn.name.removesuffix(f"({yarn.hex})").strip() or yarn.name
+        name = name[:1].upper() + name[1:]
+        self.yarn_name.setText(self.yarn_name.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 132))
+        self.yarn_name.setToolTip(yarn.name)
+        share = 100 * count / self.painter.grid.size
+        self.yarn_use.setText("Not used yet" if not count else
+                              f"{count:,} squares · {'<1' if share < 1 else round(share)}%")
+
+    def choose(self, k):
         self.canvas.color = k
+        self._describe_yarn()
         for i, b in enumerate(self.yarn_buttons):
             b.setChecked(i == k)
+        self._reveal_yarn()
         if self.canvas.tool == "pick":
             self.set_tool("paint")
 
-    def set_tool(self, key: str) -> None:
+    def _reveal_yarn(self, *_):
+        if self.canvas.color < len(self.yarn_buttons):
+            self.yarns.ensureWidgetVisible(self.yarn_buttons[self.canvas.color], 4, 0)
+
+    def set_tool(self, key):
         self.canvas.tool = key
         self.tool_buttons[key].setChecked(True)
+        self.brush.setEnabled(key == "paint")
+        self.canvas.update()
 
     def add_color(self, rgb=None, name: str | None = None) -> int | None:
         if rgb is None:
-            c = QColorDialog.getColor(parent=self, title="Pick the colour of the new yarn")
-            if not c.isValid():
+            current = self.painter.palette[self.canvas.color].rgb
+            chosen = ask_yarn(self, "New yarn to paint with", current)
+            if chosen is None:
                 return None
-            text, ok = QInputDialog.getText(self, "New yarn", "Name of this yarn (for example Cream):")
-            if not ok:
-                return None
-            rgb, name = (c.red(), c.green(), c.blue()), text.strip()
+            name, rgb = chosen
         try:
             k = self.painter.add_color(rgb, name or "")
         except ValueError as exc:
             self.info.setText(str(exc))
             return None
-        self.choose(k)
         self._refresh()
+        self.choose(k)
         return k
 
     # ---------------------------------------------------------------- changes
@@ -447,8 +503,5 @@ class PaintPanel(QWidget):
         self._rebuild_yarns()
         self.undo_btn.setEnabled(p.can_undo)
         self.redo_btn.setEnabled(p.can_redo)
-        n = p.changed()
-        self.info.setText("No squares changed yet." if n == 0 else
-                          f"{n} square{'s' if n != 1 else ''} recoloured. The Pattern and Yarn tabs already "
-                          "show the change; the chart pictures and the PDF are made again when you open "
-                          "them or save.")
+        self.changed_count = p.changed()
+        self.info.setText(f"{p.cols} × {p.rows}   ·   {self.changed_count} changed")

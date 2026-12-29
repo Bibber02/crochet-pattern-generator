@@ -44,6 +44,7 @@ class Snapshot:
     piece: str = ""
     parts: list | None = None  # the whole model, as the pieces it is cut into: [(V, F)]
     current: tuple = ()  # which of ``parts`` are being made now (two for a pair, e.g. legs)
+    made: dict | None = None  # part -> (V, F): the finished pieces so far, stuffed and sewn on
     version: int = 0  # changes when the shape changes
 
     @property
@@ -118,6 +119,17 @@ def show_parts(parts, labels=None) -> None:
     """The model is made in these pieces ([(V, F)], in the model's frame)."""
     if _watch is not None:
         _watch.show_parts(parts)
+
+
+def showing() -> bool:
+    """Whether someone looks at the shapes (not only a Stop button): worth preparing them for."""
+    return _watch is not None and _watch.on_update is not None
+
+
+def show_made(made) -> None:
+    """The pieces finished so far, where they go on the toy: {part: (V, F)}. A new dict each time."""
+    if _watch is not None:
+        _watch.show_made(made)
 
 
 def working_on(current, text: str) -> None:
@@ -199,7 +211,7 @@ class Watch:
         self.snap = Snapshot()
         self._t0 = time.monotonic()
         self._last = 0.0
-        self._pending = False
+        self._timer_delivery = threading.RLock()
         self._timer: threading.Timer | None = None
 
     # -- control
@@ -228,8 +240,10 @@ class Watch:
         if self._drain is not None:
             self._q.put(None)
             self._drain.join(timeout=5)
-        if self._timer is not None:
-            self._timer.cancel()
+        # A timer may already be delivering its snapshot. Finish that callback
+        # before the window is free to dispose of the worker's Qt signals.
+        with self._timer_delivery, self._lock:
+            self._cancel_pending()
         return False
 
     # -- helper processes
@@ -258,12 +272,24 @@ class Watch:
         with self._lock:
             self.snap.parts = [(np.asarray(V, float), np.asarray(F, np.int64)) for V, F in parts]
             self.snap.current = ()
+            self.snap.made = {}
+        self._emit(force=True)
+
+    def show_made(self, made) -> None:
+        with self._lock:
+            self.snap.made = {int(i): (np.asarray(V, np.float32), np.asarray(F, np.int32))
+                              for i, (V, F) in made.items()}
+            self.snap.version += 1
         self._emit(force=True)
 
     def working_on(self, current, text: str) -> None:
         with self._lock:
             self.snap.current = tuple(int(i) for i in current)
             self.snap.piece = text
+            # the closest shape so far was of the piece before: never show it in this one's place
+            self.snap.score = self.snap.points = self.snap.triangles = None
+            self.snap.sims = self.snap.expected = 0
+            self.snap.version += 1
         self._emit(force=True)
 
     def begin(self, *, model=None, axes=None, piece="") -> None:
@@ -303,26 +329,30 @@ class Watch:
                 s.expected = s.sims
         self._emit()
 
-    def _emit(self, force: bool = False) -> None:
+    def _cancel_pending(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _emit(self, force: bool = False, scheduled: bool = False) -> None:
         if self.on_update is None:
             return
         now = time.monotonic()
         with self._lock:
+            if scheduled and self._timer is not threading.current_thread():
+                return  # replaced by a newer update, or the watch has closed
             if not force and now - self._last < self.interval:
-                if not self._pending:  # make sure the last change is shown, a little later
-                    self._pending = True
+                if self._timer is None:  # show the last change even if no more arrive
                     self._timer = threading.Timer(self.interval, self._emit_pending)
                     self._timer.daemon = True
                     self._timer.start()
                 return
             self._last = now
-            self._pending = False
+            self._cancel_pending()
             self.snap.elapsed = now - self._t0
             snap = Snapshot(**{k: getattr(self.snap, k) for k in Snapshot.__dataclass_fields__})
         self.on_update(snap)
 
     def _emit_pending(self) -> None:
-        with self._lock:
-            if not self._pending:
-                return
-        self._emit(force=True)
+        with self._timer_delivery:
+            self._emit(force=True, scheduled=True)

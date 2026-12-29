@@ -8,15 +8,16 @@ search sends at most a few updates a second, so watching costs the search almost
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPolygonF
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSlider, QVBoxLayout,
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
                                QWidget)
 
 from ..live import Snapshot
-from . import theme
-from .widgets import mark
+from .theme import button, grid
 
 MAX_FACES = 4000
 MODEL_RGB = (190, 190, 195)
@@ -56,15 +57,19 @@ def _view_basis(axes: np.ndarray | None, V: np.ndarray) -> np.ndarray:
     return np.array([axes[1], axes[2], axes[0]])
 
 
+def _rotation(azimuth, elevation):
+    a, e = np.radians(azimuth), np.radians(elevation)
+    rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
+    return rx @ rz
+
+
 def render(img: QImage, rect: QRectF, V: np.ndarray, F: np.ndarray, basis: np.ndarray, azimuth: float,
            elevation: float, scale: float, centre: np.ndarray, rgb) -> None:
     """Draw a shaded mesh into ``rect`` of ``img``. ``rgb``: one colour, or one per triangle."""
     if len(F) == 0:
         return
-    a, e = np.radians(azimuth), np.radians(elevation)
-    rz = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
-    rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
-    v = ((V - centre) @ basis.T) @ rz.T @ rx.T
+    v = (V - centre) @ (_rotation(azimuth, elevation) @ basis).T
     tri = v[F]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
@@ -116,17 +121,21 @@ class ShapeView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(360, 220)
+        self.setMinimumSize(320, 170)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip("Drag to turn")
-        self.azimuth, self.elevation = 35.0, 15.0
+        self.setToolTip("Drag to rotate · Scroll to zoom · Double-click to reset")
         self._drag = None
         self._thin: dict = {}
+        self.seconds = 0.0  # how long the last drawing took
+        self.ratio = 0.5  # how much of the width the left picture gets
         self.clear()
 
     def clear(self) -> None:
         self.panels = [_Panel(), _Panel()]
+        self.zoom = 1.0
+        self.azimuth, self.elevation = 35.0, 15.0
+        self._thin.clear()
         self.basis = None
         self.update()
 
@@ -144,9 +153,7 @@ class ShapeView(QWidget):
             self.basis = np.eye(3)
         else:
             self.basis = _view_basis(axes, V) if (axes is not None or V is not None) else None
-        for p in self.panels:
-            p.img = None
-        self.update()
+        self._invalidate()
 
     def set_panel(self, i: int, meshes, caption: str, frame=None, whole: bool = False) -> None:
         """``meshes``: [(V, F, rgb)], thinned here for drawing unless ``whole`` (then ``rgb`` may be a
@@ -174,54 +181,98 @@ class ShapeView(QWidget):
         self._drag = ev.position()
         self.azimuth = (self.azimuth - d.x() * 0.6) % 360
         self.elevation = float(np.clip(self.elevation + d.y() * 0.6, -89, 89))
-        for p in self.panels:
-            p.img = None
-        self.update()
+        self._invalidate()
 
     def mouseReleaseEvent(self, ev):
         self._drag = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
+    def wheelEvent(self, ev):
+        self.zoom = float(np.clip(self.zoom * 1.15 ** (ev.angleDelta().y() / 120), 0.25, 8))
+        self._invalidate()
+
+    def mouseDoubleClickEvent(self, ev):
+        self.zoom = 1.0
+        self.azimuth, self.elevation = 35.0, 15.0
+        self._invalidate()
+
+    def _invalidate(self):
+        for panel in self.panels:
+            panel.img = None
+        self.update()
+
     def resizeEvent(self, ev):
-        for p in self.panels:
-            p.img = None
+        self._invalidate()
         super().resizeEvent(ev)
 
     # -- drawing
     def _image(self, rect: QRectF, panel: _Panel) -> QImage:
-        img = QImage(max(1, int(rect.width())), max(1, int(rect.height())), QImage.Format.Format_ARGB32_Premultiplied)
+        ratio = self.devicePixelRatioF()
+        img = QImage(max(1, round(rect.width() * ratio)), max(1, round(rect.height() * ratio)),
+                     QImage.Format.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(ratio)
         img.fill(Qt.GlobalColor.transparent)
         if panel.V is not None:
             centre, radius = panel.frame
             radius = max(radius, float(np.linalg.norm(panel.V - centre, axis=1).max()))
             box = QRectF(0, 0, rect.width(), rect.height())
-            scale = 0.46 * min(box.width(), box.height()) / max(radius, 1e-9)
+            scale = self.zoom * 0.40 * min(box.width(), box.height()) / max(radius, 1e-9)
             basis = self.basis if self.basis is not None else _view_basis(None, panel.V)
             render(img, box, panel.V, panel.F, basis, self.azimuth, self.elevation, scale, centre, panel.C)
         return img
 
+    def _axes(self, p):
+        """Project the model axes with the same camera as the mesh."""
+        orientation = _rotation(self.azimuth, self.elevation) @ self.basis
+        centre = QPointF(self.width() - 54, 54)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = p.font()
+        font.setPixelSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        for i in np.argsort(orientation[1])[::-1]:
+            colour = QColor(("#f88178", "#9bd579", "#81baff")[i])
+            end = centre + QPointF(orientation[0, i], -orientation[2, i]) * 32
+            p.setPen(QPen(colour, 2))
+            p.drawLine(centre, end)
+            p.setBrush(colour)
+            p.drawEllipse(end, 8, 8)
+            p.setPen(QColor("#182028"))
+            p.drawText(QRectF(end.x() - 8, end.y() - 8, 16, 16), Qt.AlignmentFlag.AlignCenter, "XYZ"[i])
+
     def paintEvent(self, ev):
         w, h = self.width(), self.height() - 24
-        rects = [QRectF(0, 0, w / 2, h), QRectF(w / 2, 0, w / 2, h)]
+        left = round(w * self.ratio)
+        rects = [QRectF(0, 0, left, h), QRectF(left, 0, w - left, h)]
         if self.panels[0].V is None and not self.panels[0].caption:
             rects = [None, QRectF(0, 0, w, h)]
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(theme.current.surface))
-        p.setPen(QColor(theme.current.muted))
+        grid(p, self.rect())
+        p.fillRect(0, h, w, 24, QColor("#292c33"))
+        if rects[0] is not None:
+            p.fillRect(left, 0, 1, self.height(), QColor("#424650"))
+        p.setPen(QColor("#c7ced8"))
+        began = time.perf_counter()
         for rect, panel in zip(rects, self.panels):
             if rect is None:
                 continue
-            if panel.img is None:
+            if panel.img is None or panel.img.devicePixelRatio() != self.devicePixelRatioF():
                 panel.img = self._image(rect, panel)
             p.drawImage(rect.topLeft(), panel.img)
             p.drawText(QRectF(rect.x(), rect.bottom(), rect.width(), 24), Qt.AlignmentFlag.AlignCenter,
-                       panel.caption)
+                       self.fontMetrics().elidedText(panel.caption, Qt.TextElideMode.ElideRight,
+                                                     int(rect.width()) - 12))
+        self.seconds = time.perf_counter() - began
+        if self.basis is not None and w >= 460 and h >= 280:
+            self._axes(p)
         p.end()
 
 
 PIECE_RGB = [(230, 140, 100), (110, 160, 230), (120, 200, 120), (200, 120, 220), (240, 200, 80),
              (230, 110, 110), (140, 220, 220), (180, 180, 90)]
-OTHER_RGB = (215, 215, 220)
+TODO_RGB = (104, 110, 122)  # a piece of the toy that is still to be made
+MADE_RGB = (238, 214, 178)  # one that is finished
+TOY_FACES = 4500  # for the whole toy so far, drawn again whenever the closest shape changes
 
 
 def closeness(score: float) -> str:
@@ -244,6 +295,8 @@ def duration(seconds: float) -> str:
 
 def describe(s: Snapshot) -> str:
     """One or two lines about how far along the search is, for someone who crochets."""
+    if s.parts and not s.current and s.made and len(s.made) == len(s.parts):
+        return "Every piece is made. Sewing them together and writing the pattern."
     parts = []
     piece = f"{s.piece}: " if s.piece and "piece" in s.piece.lower() else ""
     if s.expected:
@@ -261,6 +314,11 @@ def describe(s: Snapshot) -> str:
     return line[:1].upper() + line[1:]
 
 
+_INTRO = "Comparing stuffed shapes. Stop at any time to keep the closest pattern so far."
+_INTRO_TOY = ("Your toy takes shape piece by piece: orange is being shaped now, cream is finished and grey is "
+              "still to make. Stop at any time to keep the closest pattern so far.")
+
+
 class LivePanel(QWidget):
     """Shown while a 3D pattern is being made."""
 
@@ -269,64 +327,92 @@ class LivePanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(10)
-        intro = QLabel("The app tries many possible patterns, simulates how each would look crocheted and "
-                       "stuffed, and keeps the one closest to your model. You can watch it get closer here. "
-                       "If the shape already looks good enough, press Stop: the closest pattern so far is kept.")
-        intro.setObjectName("panelIntro")
-        intro.setWordWrap(True)
-        v.addWidget(intro)
+        self.intro = QLabel()
+        self.intro.setWordWrap(True)
+        v.addWidget(self.intro)
         self.view = ShapeView()
         v.addWidget(self.view, 1)
         self.info = QLabel("Starting…")
-        self.info.setObjectName("panelInfo")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         bar = QHBoxLayout()
-        self.stop_btn = QPushButton("Stop, this is good enough")
+        self.stop_btn = QPushButton("Stop and keep closest")
         self.stop_btn.setMinimumHeight(36)
-        mark(self.stop_btn, danger=True)
         self.stop_btn.setToolTip("Stop searching and make the pattern from the closest shape found so far")
         self.stop_btn.clicked.connect(self._stop)
         bar.addWidget(self.stop_btn)
         bar.addStretch(1)
         v.addLayout(bar)
-        self._version = -1
-        self._left_key = None
-        self._basis_for = None
-        self._frame = None
+        self.reset()
 
     def reset(self) -> None:
         self.view.clear()
+        self.view.ratio = 0.5
+        self.intro.setText(_INTRO)
         self.info.setText("Starting…")
         self.stop_btn.setEnabled(True)
-        self.stop_btn.setText("Stop, this is good enough")
+        self.stop_btn.setText("Stop and keep closest")
         self._version = -1
         self._left_key = None
         self._basis_for = None
         self._frame = None
+        self._toy_key = None
+        self._toy_frame = None
+        self._small: dict = {}  # thinned pieces: they stay the same for most updates
 
     def _stop(self) -> None:
         self.stop_btn.setEnabled(False)
         self.stop_btn.setText("Stopping…")
         self.stop_requested.emit()
 
+    def _thinned(self, key, V, F, most: int):
+        old = self._small.get(key)
+        if old is None or old[0] is not V:
+            old = self._small[key] = (V, thin(V, F, most))
+        return old[1]
+
+    def _show_toy(self, s: Snapshot) -> None:
+        """The whole toy as it is now: finished pieces sewn on, the closest shape so far of the piece
+        being made, and the model's own shape for what is still to come."""
+        view, made = self.view, s.made or {}
+        if self._basis_for is not s.parts:
+            allV = np.vstack([V for V, _ in s.parts])
+            view.set_basis(None, allV, upright=True)
+            self.intro.setText(_INTRO_TOY)
+            self._basis_for = s.parts
+            c = 0.5 * (allV.min(axis=0) + allV.max(axis=0))  # one frame, so the toy stays put as it changes
+            self._toy_frame = (c, float(np.linalg.norm(allV - c, axis=1).max()))
+            self._small.clear()
+        most = max(400, TOY_FACES // len(s.parts))
+        meshes = []
+        for k, (V, F) in enumerate(s.parts):
+            if k in s.current[:1] and s.points is not None:
+                meshes.append((*thin(s.points, s.triangles, most), SIM_RGB))
+            elif k in made:
+                meshes.append((*self._thinned(("made", k), *made[k], most), SIM_RGB if k in s.current else MADE_RGB))
+            else:
+                meshes.append((*self._thinned(("model", k), V, F, most), TODO_RGB))
+        n = len(made)
+        view.ratio = 1.0 if n == len(s.parts) and not s.current else 0.6  # all made: only the toy is left to see
+        view._invalidate()
+        view.set_panel(0, meshes, f"Your toy so far  ·  {n} of {len(s.parts)} pieces made", self._toy_frame, whole=True)
+
+    def rest(self) -> int:
+        """Milliseconds to wait before drawing the next update, so that watching takes only a small
+        part of one processor, however slow the computer or big the toy."""
+        return int(min(2000, 15000 * self.view.seconds))
+
     def show_snapshot(self, s: Snapshot) -> None:
         view = self.view
-        left_key = (id(s.parts) if s.parts else None, s.current, id(s.model[0]) if s.model is not None else None)
+        if s.parts:
+            key = (id(s.parts), s.current, s.version)
+            if key != self._toy_key:
+                self._toy_key = key
+                self._show_toy(s)
+        left_key = (s.current, id(s.model[0]) if s.model is not None else None)
         if left_key != self._left_key:
             self._left_key = left_key
-            if s.parts:
-                allV = np.vstack([V for V, _ in s.parts])
-                if view.basis is None or self._basis_for is not s.parts:
-                    view.set_basis(None, allV, upright=True)
-                    self._basis_for = s.parts
-                meshes = [(V, F, SIM_RGB if k in s.current else OTHER_RGB) for k, (V, F) in enumerate(s.parts)]
-                cap = (f"Your model in {len(s.parts)} pieces (coloured: being made now)" if s.current
-                       else f"Your model, cut into {len(s.parts)} pieces")
-                view.set_panel(0, meshes, cap)
-            elif s.model is not None:
+            if s.model is not None and not s.parts:
                 if self._basis_for is not s.model[0]:
                     view.set_basis(s.axes, s.model[0])
                     self._basis_for = s.model[0]
@@ -336,15 +422,16 @@ class LivePanel(QWidget):
                 V = s.model[0]
                 c = V.mean(axis=0)
                 self._frame = (c, float(np.linalg.norm(V - c, axis=1).max()))
-            if s.version == self._version:  # the shape needs drawing in the new frame too
-                self._version = -1
+            self._version = -1  # the shape needs drawing in the new frame too
         if s.version != self._version:
             self._version = s.version
-            if s.points is None:
+            if s.points is not None:
+                view.set_panel(1, [(s.points, s.triangles, SIM_RGB)], "This piece, closest so far" if s.parts
+                               else "Closest stuffed shape", self._frame)
+            elif s.current or not s.parts:
                 view.set_panel(1, [], "The first shapes are being tested…", self._frame)
-            else:
-                view.set_panel(1, [(s.points, s.triangles, SIM_RGB)],
-                               "Closest crocheted shape so far (simulated, stuffed)", self._frame)
+            elif s.made:
+                view.set_panel(1, [], "Every piece is made")
         self.info.setText(describe(s))
 
 
@@ -355,21 +442,18 @@ class FinishedPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(10)
         self.intro = QLabel("")
-        self.intro.setObjectName("panelIntro")
         self.intro.setWordWrap(True)
         v.addWidget(self.intro)
         self.view = ShapeView()
         v.addWidget(self.view, 1)
         bar = QHBoxLayout()
-        self.apart_label = QLabel("Sewn together")
+        self.apart_label = QLabel("Assembled")
         self.apart = QSlider(Qt.Orientation.Horizontal)
         self.apart.setRange(0, 100)
         self.apart.setToolTip("Slide to pull the pieces apart and see where each one goes")
-        self.apart_end = QLabel("Pulled apart")
-        self.by_piece = QCheckBox("Give each piece its own colour")
+        self.apart_end = QLabel("Separated")
+        self.by_piece = QCheckBox("Colour by piece")
         bar.addWidget(self.apart_label)
         bar.addWidget(self.apart, 1)
         bar.addWidget(self.apart_end)
@@ -377,7 +461,6 @@ class FinishedPanel(QWidget):
         bar.addWidget(self.by_piece)
         v.addLayout(bar)
         self.info = QLabel("")
-        self.info.setObjectName("panelInfo")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
         self.finished = None
@@ -391,8 +474,7 @@ class FinishedPanel(QWidget):
             w.setVisible(several)
         self.apart.setValue(0)
         self.by_piece.setChecked(several and not finished.painted)
-        self.intro.setText("This is how the toy should look when it is crocheted, stuffed"
-                           + (" and sewn together" if several else "") + ", next to the model. Drag to turn.")
+        self.intro.setText("Compare the original model with the simulated toy. Drag to rotate both views.")
         self.info.setText(finished.describe())
         self.finished = finished
         self.view.clear()
@@ -436,24 +518,26 @@ class CheckPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         v = QVBoxLayout(self)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(10)
-        intro = QLabel("This is how the model will be crocheted. Loose parts were joined, parts too thin to "
-                       "crochet were made fuller, and details smaller than a stitch were smoothed away. Each "
-                       "colour is one piece, crocheted on its own and sewn on. Drag to turn.")
-        intro.setObjectName("panelIntro")
+        intro = QLabel("Check the prepared model. Each colour represents a separate crochet piece. "
+                       "Drag to rotate both views.")
         intro.setWordWrap(True)
         v.addWidget(intro)
         self.view = ShapeView()
         v.addWidget(self.view, 1)
         self.info = QLabel("")
-        self.info.setObjectName("panelInfo")
         self.info.setWordWrap(True)
-        v.addWidget(self.info)
+        self.notes = QScrollArea()
+        self.notes.setWidgetResizable(True)
+        self.notes.setWidget(self.info)
+        self.notes.setMinimumHeight(75)
+        self.notes.setMaximumHeight(146)
+        self.info.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(self.notes)
         bar = QHBoxLayout()
-        self.ok_btn = QPushButton("Looks good: make the pattern")
-        self.back_btn = QPushButton("Change the settings")
-        mark(self.ok_btn, primary=True)
+        self.ok_btn = button("Make pattern", "play", primary=True)
+        self.back_btn = QPushButton("Change settings")
         for b in (self.ok_btn, self.back_btn):
             b.setMinimumHeight(36)
             bar.addWidget(b)
@@ -464,6 +548,7 @@ class CheckPanel(QWidget):
 
     def show_prepared(self, P) -> None:
         self.view.clear()
+        self.notes.verticalScrollBar().setValue(0)
         Vb, Fb = P.before
         self.view.set_basis(None, P.surf.V, upright=True)
         self.view.set_panel(0, [(Vb, Fb, MODEL_RGB)], "The model as it is")
@@ -480,5 +565,5 @@ class CheckPanel(QWidget):
             text += "\n" + "\n".join(n[:1].upper() + n[1:] + ("" if n.endswith(".") else ".") for n in notes)
         text += "".join("\n" + a[:1].upper() + a[1:] + ("" if a.endswith(".") else ".") for a in P.advice)
         text += ("\nIf a part you want is missing or two parts should be one, go back and choose "
-                 "'Keep every detail' or 'Smooth strongly' under Prepare.")
+                 "'Keep every detail' or 'Smooth strongly' under Preparation.")
         self.info.setText(text)

@@ -7,6 +7,7 @@ text, the report, and the pictures to preview (most useful first).
 
 from __future__ import annotations
 
+import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -135,7 +136,7 @@ def _collect(folder: Path, text: str, report: str, warnings=()) -> Outcome:
     return Outcome(folder, text, report, pics, pdf if pdf.exists() else None, list(warnings))
 
 
-def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
+def run_2d(s: Settings2D, folder: Path | None = None, log=None, *, on_progress=None) -> Outcome:
     from ..make2d import make_2d
     from ..patterns2d import Hand
     from ..stitches import Terms
@@ -146,7 +147,7 @@ def run_2d(s: Settings2D, folder: Path | None = None, log=None) -> Outcome:
     res = make_2d(s.picture, s.technique, gauge=_gauge(s.gauge), width_cm=s.width_cm, n_colors=s.colors,
                   yarns=_yarns(s.yarns_file, s.my_colors), hand=Hand(s.hand), terms=Terms(s.terms),
                   style=s.style, smooth_edges=s.smooth_edges and s.technique == "graphgan",
-                  name=Path(s.picture).stem, yarn_setup=s.yarn, out_dir=folder)
+                  name=Path(s.picture).stem, yarn_setup=s.yarn, out_dir=folder, on_progress=on_progress)
     say("Done")
     out = _collect(folder, res.pattern_text, res.report, res.problems)
     out.result = res
@@ -243,6 +244,8 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=
 def _friendly(msg: str) -> str:
     """Progress lines from the library, shortened for a status bar."""
     m = msg.strip()
+    if done := re.match(r"\d+ rounds, score .*\((\d+) simulations\)", m):
+        return f"Kept the closest of {done[1]} shapes"
     if m.startswith("trying") and "start point" in m:
         return "Trying where to start the magic ring"
     if m.startswith("writing it row by row"):
