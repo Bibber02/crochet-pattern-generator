@@ -285,10 +285,14 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
      both edges of every line move a little, in or out, so the line is a whole number of
      stitches wide, measured along the rows or columns it crosses: a sloping line is then
      as thick as a level one. Lines thinner than a stitch are drawn one stitch wide along
-     their middle
+     their middle. Every line goes by its own width: a thin fold in a shirt stays a line of one
+     stitch beside a bold outline. A line only a pixel or so wide is nowhere fully black in the
+     picture, so it is looked for as a narrow place darker than both its sides and followed
+     from end to end, in the full picture. It gets the black yarn, not one for its blended edges
   3. Small details (an eye, a nostril, a button) move by up to half a stitch to where they fit
      the stitches best, so a round eye stays round and a pair of eyes comes out equal. Fonts do
-     the same with letters ("hinting")
+     the same with letters ("hinting"). Dots such as pupils keep the smallest patch a chart
+     may have, even when they are a little smaller
   4. Each stitch takes the colour that fills most of its middle. Lines lose the stitches they
      don't need (thinning that keeps every line whole), and a stitch or two that stick out at
      the top of a bend go, unless the picture clearly has them

@@ -13,12 +13,15 @@ stitches at the very end:
 2. **Join areas without an edge** (``join_areas``). Paper grain, brush strokes and soft shading
    cross the halfway point between two yarns all the time. Neighbouring areas join when the
    picture has no real edge between them and the change of colour is small.
-3. **Even out the lines** (``even_lines``). Both sides of every line are moved a little (a fraction
-   of a stitch) so it is a whole number of stitches wide, counted along the row or the column,
-   whichever is shorter. (Measured straight across, a sloping line would take 1.4 times as many
-   stitches in each row as a straight one, and small charts would clog up.)
+3. **Even out the lines** (``even_lines``). Lines a pixel or so wide are blends in the picture; they
+   are first followed from end to end (``find_hairlines``). Then both sides of every line are moved
+   a little (a fraction of a stitch) so it is a whole number of stitches wide, counted along the row
+   or the column, whichever is shorter. (Measured straight across, a sloping line would take 1.4
+   times as many stitches in each row as a straight one, and small charts would clog up.) Bold and
+   thin lines in one picture each go by their own width.
 4. **Fit small details** (``fit_details``): an eye or a letter that falls badly between the
-   stitches moves by up to half a stitch, so two equal eyes come out equal.
+   stitches moves by up to half a stitch, so two equal eyes come out equal. It never moves over
+   its own outline.
 5. **Fill the stitches** (``to_stitches``). Each stitch takes the colour in its middle. Lines are then
    thinned to exactly their width (``thin_lines``), and bends get a flat top instead of a
    single stitch sticking out (``flatten_bends``, ``trim``). Two stitches that have a line between
@@ -27,7 +30,8 @@ stitches at the very end:
 The building blocks are standard: giving whole areas, not averaged colours, to the output
 pixels and keeping which areas touch (Chen & Peng, "Topology-Preserving Downsampling of Binary
 Images", 2024); region merging on a trade-off between fit and border length (Mumford & Shah 1989;
-Koepfler, Lopez & Morel 1994); thinning that never breaks a line (Zhang & Suen 1984); moving
+Koepfler, Lopez & Morel 1994); thinning that never breaks a line (Zhang & Suen 1984); following
+faint lines from where they are clear (hysteresis, Canny 1986); moving
 details onto the grid, as fonts do ("hinting"); and the rules pixel artists follow for lines and
 bends (Inglis, Vogel & Kaplan, "Rasterizing and antialiasing vector line art in the pixel art
 style", 2013).
@@ -48,6 +52,8 @@ from .color import linear_to_eye, linear_to_oklab, linear_to_srgb, rgb8_to_eye, 
 # whole stays under MAX_PIXELS).
 MAX_PX, MIN_PX = 8, 6
 MAX_PIXELS = 3_000_000
+# Thin lines are looked for in more detail than that, up to this size.
+FINE_PIXELS = 4_000_000
 
 # Two sides of an edge differ at least this much (distance in sRGB, 0 to 1.73).
 EDGE_STEP = 0.12
@@ -68,6 +74,20 @@ LINE_MAX = 3.5
 LINE_AREA = 0.2
 # ... and all its lines together are at least this long, as a share of the chart's rows + columns.
 LINE_LENGTH = 0.25
+# A line only a pixel or so wide is never fully its own colour in the picture. It is followed where at
+# least FAINT of it shows, as long as somewhere it is CLEAR, for at least a stitch.
+FAINT, CLEAR = 0.22, 0.45
+# Its own colour is at least this far from what is beside it (distance in sRGB).
+STANDS_OUT = 0.3
+# Thin lines are really black (or whatever the darkest yarn is) when they are nearly that in some places.
+NEARLY = 0.9
+# ... and there are thin dark lines where a narrow place is this much darker than both its sides.
+THIN_STEP = 0.2
+# ... if they cover at least this share of the picture.
+THIN_SHARE = 0.002
+# ... and are drawn in one colour: this much of what shows of it is nearly the same. (Shadows, whiskers and
+# brush strokes are in all sorts of colours.)
+THIN_ALIKE = 0.66
 # Lines are made this much (in stitches) narrower than their whole number, so they never touch one
 # stitch too many.
 TIGHT = 0.12
@@ -82,6 +102,9 @@ SHAPES = 0.6
 DENSE = 0.66  # with the lines left out, a place that is this much line is a dark area
 # Areas between lines of at least this many stitches always get a place in the chart.
 KEEP = 1.0
+# A separate dot in the colour of the lines (a pupil) gets one when it fills this much of the smallest
+# patch the chart may have.
+DOT = 0.3
 # Details up to this many stitches (an eye, a button) are kept, and moved to where they fit best.
 DETAIL = 30
 DETAIL_SIDE = 9
@@ -112,6 +135,15 @@ class Drawing:
 
 # ------------------------------------------------------------------ 1. sort the pixels
 
+def _resize(image: np.ndarray, H: int, W: int) -> np.ndarray:
+    """The picture at another size, sRGB 0-1."""
+    # (Hamming: sharp, and unlike bicubic it can't overshoot and draw a false rim along edges.)
+    how = Image.Resampling.HAMMING if H >= image.shape[0] else Image.Resampling.BOX
+    lin = srgb_to_linear(np.arange(256) / 255.0).astype(np.float32)[image]
+    out = np.stack([np.asarray(Image.fromarray(lin[..., i]).resize((W, H), how)) for i in range(3)], axis=-1)
+    return linear_to_srgb(out).astype(np.float32)
+
+
 def resample(image: np.ndarray, rows: int, cols: int) -> tuple[np.ndarray, int, float]:
     """The picture with a whole number of pixels per stitch: (sRGB 0-1, pixels per stitch,
     how many of these pixels one pixel of the picture is wide, at least 1)."""
@@ -120,11 +152,7 @@ def resample(image: np.ndarray, rows: int, cols: int) -> tuple[np.ndarray, int, 
     enough = max(MIN_PX + 2, 3 * max(h / rows, w / cols))
     px = int(np.clip(np.sqrt(MAX_PIXELS / (rows * cols)), MIN_PX, min(enough, MAX_PX)))
     H, W = rows * px, cols * px
-    # (Hamming: sharp, and unlike bicubic it can't overshoot and draw a false rim along edges.)
-    how = Image.Resampling.HAMMING if H >= h else Image.Resampling.BOX
-    lin = srgb_to_linear(np.arange(256) / 255.0).astype(np.float32)[image]
-    out = np.stack([np.asarray(Image.fromarray(lin[..., i]).resize((W, H), how)) for i in range(3)], axis=-1)
-    return linear_to_srgb(out).astype(np.float32), px, max(1.0, W / w, H / h)
+    return _resize(image, H, W), px, max(1.0, W / w, H / h)
 
 
 def find_blends(rgb: np.ndarray, soft: float = 1.0, px: int = MAX_PX) -> tuple[np.ndarray, np.ndarray]:
@@ -407,6 +435,168 @@ def find_ink(labels: np.ndarray, px: int) -> int | None:
     return ink
 
 
+def _reach(soft: float) -> int:
+    """How far from the middle of a thin line it is certain to be over, in pixels."""
+    return int(np.ceil(2.4 * soft)) + 1
+
+
+def _between(pixel: np.ndarray, one: np.ndarray, two: np.ndarray, colour: np.ndarray) -> np.ndarray:
+    """How much of ``colour`` is mixed into these pixels, if the rest of them is one or both of the
+    colours on their two sides; 0 where they are no such mix. One pixel per row."""
+    def dot(a, b):
+        return np.einsum("ij,ij->i", a, b)
+
+    parts, fars = [], []
+    for side in (one, two):  # the colour and one of the sides
+        to_colour, to_here = colour - side, pixel - side
+        far = dot(to_colour, to_colour)
+        part = dot(to_colour, to_here) / np.maximum(far, 1e-6)
+        off = dot(to_here, to_here) - part ** 2 * far  # how far it is from the straight line between those
+        part[off > (0.4 * part) ** 2 * far] = 0
+        parts.append(part)
+        fars.append(far)
+    both = np.minimum(*parts)
+    # a line between two different colours has some of either: pixel = one + a (colour - one) + b (two - one)
+    u, v, p = colour - one, two - one, pixel - one
+    uu, vv, uv, up, vp = fars[0], dot(v, v), dot(u, v), dot(u, p), dot(v, p)
+    det = uu * vv - uv ** 2
+    plain = (vv > 0.15 ** 2) & (det > 0.1 * uu * vv)  # (otherwise the three are nearly in line)
+    det = np.where(plain, det, 1)
+    a, b = (up * vv - vp * uv) / det, (vp * uu - up * uv) / det
+    off = dot(p, p) - a * up - b * vp
+    plain &= (a > 0) & (b > 0) & (a + b < 1) & (off <= (0.4 * a) ** 2 * uu)
+    out = np.maximum(both, np.where(plain, a, 0))
+    out[np.minimum(*fars) < STANDS_OUT ** 2] = 0  # a side that is nearly the colour itself
+    return out
+
+
+def line_share(rgb: np.ndarray, colour, soft: float) -> tuple[np.ndarray, np.ndarray]:
+    """How much of ``colour`` (sRGB 8 bit) a pixel has more than the pixels on both sides of it (0: none, 1: it
+    is that colour and its sides have nothing of it), in the direction where that is the most; and
+    whether the pixel is the middle of such a line."""
+    colour = np.asarray(colour, dtype=np.float32) / 255.0
+    H, W = rgb.shape[:2]
+    share, middle = np.zeros((H, W), dtype=np.float32), np.zeros((H, W), dtype=bool)
+    reaches = [int(np.ceil(1.2 * soft)) + 1, _reach(soft)]
+    # only pixels nearer to the colour than something close by can be on a line
+    apart = np.sqrt(((rgb - colour) ** 2).sum(axis=-1))
+    y, x = np.nonzero(ndi.maximum_filter(apart, 2 * reaches[-1] + 1) - apart > 0.5 * FAINT * STANDS_OUT)
+    pixel = rgb[y, x]
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        best = np.zeros(len(y), dtype=np.float32)
+        for reach in reaches:
+            step = reach if not (dy and dx) else max(1, int(round(reach * 0.71)))
+            one, two = (rgb[np.clip(y + d * dy, 0, H - 1), np.clip(x + d * dx, 0, W - 1)] for d in (step, -step))
+            best = np.maximum(best, _between(pixel, one, two, colour))
+        across = np.zeros((H + 2, W + 2), dtype=np.float32)
+        across[y + 1, x + 1] = best
+        top = (best >= across[y + 1 + dy, x + 1 + dx]) & (best > across[y + 1 - dy, x + 1 - dx])
+        better = best > share[y, x]
+        middle[y, x] = np.where(better, top, middle[y, x])
+        share[y, x] = np.where(better, best, share[y, x])
+    return share, middle
+
+
+class ThinLines:
+    """The thin lines in a picture. The picture is worked on at a few pixels per stitch; a thin line
+    can be far less than one of those. So it is looked for in the picture itself, or at least in more
+    detail (``image``)."""
+
+    def __init__(self, rgb: np.ndarray, px: int, soft: float, image: np.ndarray | None = None):
+        self.rgb, self.px, self.soft, self.more = rgb, px, soft, 1
+        self._known: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+        self._colour: np.ndarray | None = None
+        if image is not None:
+            H, W = rgb.shape[:2]
+            h, w = image.shape[:2]
+            self.more = max(1, min(int(np.ceil(max(h / H, w / W) - 0.05)), int(np.sqrt(FINE_PIXELS / (H * W)))))
+            if self.more > 1:
+                self.rgb = _resize(image, H * self.more, W * self.more)
+                self.soft = max(1.0, W * self.more / w, H * self.more / h)
+
+    def _blocks(self, a: np.ndarray) -> np.ndarray:
+        """The highest value in each of the picture's working pixels."""
+        n = self.more
+        return a if n == 1 else a.reshape(a.shape[0] // n, n, a.shape[1] // n, n).max(axis=(1, 3))
+
+    def of(self, colour) -> tuple[np.ndarray, np.ndarray]:
+        """``line_share`` of this colour for each of the picture's working pixels."""
+        key = tuple(int(c) for c in colour)
+        if key not in self._known:
+            self._known[key] = tuple(self._blocks(a) for a in line_share(self.rgb, colour, self.soft))
+        return self._known[key]
+
+    def colour(self) -> np.ndarray | None:
+        """The colour of the picture's thin dark lines (OKLab), or None when it has none, or in all sorts of
+        colours."""
+        if self._colour is None:
+            light = self.rgb @ np.array([0.3, 0.59, 0.11], dtype=np.float32)
+            on = ndi.grey_closing(light, 2 * _reach(self.soft) + 1) - light > THIN_STEP
+            ids, n = ndi.label(on, np.ones((3, 3)))
+            stitch = self.px * self.more
+            long = [max(b[0].stop - b[0].start, b[1].stop - b[1].start) >= stitch for b in ndi.find_objects(ids)]
+            on = np.array([False] + long)[ids]
+            # a thin line shows its own colour only here and there: where it is darkest
+            best = on & (light <= ndi.minimum_filter(np.where(on, light, 2), 2 * stitch + 1) + 0.03)
+            self._colour = np.zeros(0)
+            if on.mean() > THIN_SHARE:
+                seen = linear_to_oklab(srgb_to_linear(self.rgb[best]))
+                middle = np.median(seen, axis=0)
+                if (np.sqrt(((seen - middle) ** 2).sum(axis=-1)) < 0.05).mean() > THIN_ALIKE:
+                    self._colour = middle
+        return self._colour if len(self._colour) else None
+
+
+def blend_of_lines(labels: np.ndarray, dark: int, share: np.ndarray, middle: np.ndarray, soft: float) -> int | None:
+    """A yarn that was only chosen for thin lines which are really drawn in the ``dark`` colour, but
+    are too thin to show it everywhere (thin black lines on skin look dark brown), or None. Lines that are
+    really brown are nowhere nearly black."""
+    line = middle & (share >= FAINT)
+    on = ndi.binary_dilation(line, np.ones((3, 3)), iterations=int(np.ceil(soft / 2)))
+    all_of, on_line = np.bincount(labels.ravel()), np.bincount(labels[on], minlength=labels.max() + 1)
+    for k in np.flatnonzero(on_line > 0.5 * all_of):
+        if k != dark:
+            clear = share[line & (labels == k)]
+            if len(clear) and np.percentile(clear, 90) >= NEARLY:
+                return int(k)
+    return None
+
+
+def find_hairlines(labels: np.ndarray, ink: int, share: np.ndarray, middle: np.ndarray, soft: float,
+                   px: int) -> np.ndarray:
+    """Lines a pixel or so wide, whole.
+
+    Such a line is a blend of its own colour and what lies beside it, here more and there less, so
+    sorting the pixels by colour leaves a row of dashes or nothing at all. But it is still darker (or
+    whatever its colour is) than both its sides (``line_share``). Where it is that by a fair share, there
+    is a line, if it goes on for a while and is clear somewhere (hysteresis, as in Canny's edge
+    detector)."""
+    line = middle & (share >= FAINT)  # one pixel wide, so lines that are there already get no wider
+    drawn = labels == ink
+    if not line.any():
+        return labels
+    # a dot (a pupil) stays as it is: what little seems to stick out of it is no line
+    ids, n = ndi.label(line | drawn, np.ones((3, 3)))
+    dots = _dots(drawn, px)
+    if dots.any():
+        added = np.bincount(ids[line & ~drawn], minlength=n + 1)
+        dot = (np.bincount(ids[dots], minlength=n + 1) == np.bincount(ids[drawn], minlength=n + 1)) & (
+            added < np.bincount(ids[dots], minlength=n + 1))
+        dot[0] = False
+        line &= ~dot[ids]
+        ids[dot[ids]] = 0
+    # where a line turns or splits it has no clear middle for a few pixels: two ends that near each other join
+    size = 2 * max(2, int(round(soft))) + 1
+    highest = ndi.maximum_filter(ids, size)
+    lowest = n + 1 - ndi.maximum_filter(np.where(ids > 0, n + 1 - ids, 0), size)
+    line |= (share >= FAINT) & ~drawn & (highest > 0) & (lowest < highest)
+    ids, n = ndi.label(line | drawn, np.ones((3, 3)))
+    clear = np.bincount(ids[line & (drawn | (share >= CLEAR))], minlength=n + 1) > 0
+    long = np.array([False] + [max(b[0].stop - b[0].start, b[1].stop - b[1].start) >= px
+                               for b in ndi.find_objects(ids)])
+    return np.where((clear & long)[ids] & line, np.int16(ink), labels)
+
+
 def _gaps(mask: np.ndarray, outside: np.ndarray, px: int) -> np.ndarray:
     """The middle of the narrow areas between lines, up to one stitch wide, where lines may not
     grow: between lines close together (fingers, hatching) the colour needs its stitch too."""
@@ -415,6 +605,17 @@ def _gaps(mask: np.ndarray, outside: np.ndarray, px: int) -> np.ndarray:
         return ridge
     d, y, x = _edt(~ridge, 2 * px, indices=True)
     return ~mask & (d < np.minimum(outside[y, x], px / 2))
+
+
+def _dots(mask: np.ndarray, px: int) -> np.ndarray:
+    """The separate round or square spots in ``mask``, up to two stitches across: pupils, buttons, full stops."""
+    ids, n = ndi.label(mask, np.ones((3, 3)))
+    size = np.bincount(ids.ravel(), minlength=n + 1)
+    is_dot = np.zeros(n + 1, dtype=bool)
+    for k, box in enumerate(ndi.find_objects(ids), 1):
+        h, w = (b.stop - b.start for b in box)
+        is_dot[k] = max(h, w) <= min(2 * px, 2 * min(h, w)) and size[k] >= max(0.6 * h * w, 0.25 * px * px)
+    return is_dot[ids]
 
 
 def _slant(signed: np.ndarray, px: int) -> np.ndarray:
@@ -434,6 +635,7 @@ def even_lines(labels: np.ndarray, ink: int, px: int) -> tuple[np.ndarray, tuple
     The picture's usual line width is rounded to whole stitches; parts that are clearly wider or
     thinner get their own whole number. Both edges of the line then move in or out by half the
     difference. Areas filled with the colour of the lines (a pupil, black hair) keep their shape.
+    Separate dots (a pupil, a button) keep their shape too.
     Only when the chart is so small that the lines would cover the picture (``TAKES``) are they
     left out, and the areas beside them meet.
     Returns (labels, (width in the picture, width in the chart), how many stitches wide the
@@ -452,18 +654,36 @@ def even_lines(labels: np.ndarray, ink: int, px: int) -> tuple[np.ndarray, tuple
     core = inside > max(1.9 * usual, usual + 1.2, 1.9) * px / 2
     solid = mask & (_edt(~core, 2 * px) < max(1.9 * usual, usual + 1.2, 1.9) * px / 2 + 1) if core.any() else core
 
-    # the width of the line here, averaged along it
-    good = (ridge & ~solid & (width > 0.5 * min(usual, 2))).astype(np.float32)
-    weight = ndi.gaussian_filter(good, 1.2 * px, mode="nearest")
-    here = ndi.gaussian_filter((width * good).astype(np.float32), 1.2 * px, mode="nearest")
-    here = np.where(weight > 1e-4, here / np.maximum(weight, 1e-6), usual)
+    dots = _dots(mask, px)  # these are no lines either
+    solid = solid | dots
+
+    # Lines much thinner than the usual ones (folds in a shirt, next to a bold outline) are lines of
+    # their own: what no disk half as wide as the usual line fits in, and is at least a stitch long.
+    limit = 0.5 * min(usual, 2)
+    bold = inside > limit * px / 2 + 0.5
+    thin = mask & ~dots & ((_edt(~bold, 2 * px) >= limit * px / 2 + 0.5) if bold.any() else True)
+    ids, n = ndi.label(thin, np.ones((3, 3)))
+    long = [max(b[0].stop - b[0].start, b[1].stop - b[1].start) >= px for b in ndi.find_objects(ids)]
+    thin = np.array([False] + long)[ids]
+    _, iy, ix = _edt(~mask, 2 * px, indices=True)
+    by_thin = thin[iy, ix]  # (what is next to a thin line goes with that line)
+
+    def along(good):
+        """The width of the line here, averaged along it."""
+        weight = ndi.gaussian_filter(good.astype(np.float32), 1.2 * px, mode="nearest")
+        here = ndi.gaussian_filter((width * good).astype(np.float32), 1.2 * px, mode="nearest")
+        return np.where(weight > 1e-4, here / np.maximum(weight, 1e-6), usual)
+
+    here = along(ridge & ~solid & ~thin & (width > limit))
     want = np.where(np.abs(here - usual) <= 0.6, float(target), np.maximum(1, np.round(here)))
+    if thin.any():
+        here = np.where(by_thin, along(ridge & thin), here)
+        want = np.where(by_thin, 1.0, want)
     signed = np.where(mask, 0.5 - inside, outside - 0.5).astype(np.float32)
     move = np.clip(((want - TIGHT) * _slant(signed, px) - here) / 2, -0.5, 0.6) * px
     _, by, bx = _edt(mask, 2 * px, indices=True)
     beside = labels[by, bx]  # the picture with its lines filled in from both sides
     if solid.any():
-        _, iy, ix = _edt(~mask, 2 * px, indices=True)
         free = ndi.gaussian_filter((~solid[iy, ix]).astype(np.float32), 0.25 * px)
         move *= np.clip(2 * free - 1, 0, 1)
     line = signed < move
@@ -480,6 +700,8 @@ def even_lines(labels: np.ndarray, ink: int, px: int) -> tuple[np.ndarray, tuple
         # (hatching, fine shading), they stay as thin as they are
         share = ndi.uniform_filter(line[::2, ::2].astype(np.float32), int(1.5 * px) | 1, mode="nearest")
         room = (share <= CROWDED).repeat(2, 0).repeat(2, 1)[:mask.shape[0], :mask.shape[1]]
+        if dots.any():  # ... and round a dot
+            room &= _edt(~dots, 2 * px) > px / 2
         line &= mask | (room & ~_gaps(mask, outside, px))
     # what the line gives up goes to the area beside it
     even = np.where(line, np.int16(ink), beside)
@@ -554,12 +776,16 @@ def fit_details(labels: np.ndarray, ink: int | None, px: int) -> np.ndarray:
                 if len(r):
                     box = filled[m][r[0]:r[-1] + 1, c[0]:c[-1] + 1]
                     score[m] += sum(0.35 * (box != np.flip(box, axis)).sum() for axis in mirrors)
-        free = part | (near == around[0])
+        blocked = ~part & (near != around[0])
+        if colour[around[0]] == ink:  # it may push its outline aside, but not cover it
+            blocked = _edt(~blocked, px) <= 0.45 * px
         for m in np.argsort(score, kind="stable"):
             dy, dx = shifts[m]
+            if not (dy or dx):
+                break
             moved = np.zeros_like(part)  # (there is a stitch of room all round)
             moved[px + dy:part.shape[0] - px + dy, px + dx:part.shape[1] - px + dx] = part[px:-px, px:-px]
-            if not (moved & ~free).any():
+            if not (moved & blocked).any():
                 break
         else:
             continue
@@ -898,6 +1124,41 @@ def keep_areas(grid: np.ndarray, drawing: Drawing, lines: Lines, cover: np.ndarr
     return g
 
 
+def keep_dots(grid: np.ndarray, drawing: Drawing, lines: Lines, min_patch: int) -> np.ndarray:
+    """A face with empty eyes is not the same face: separate dots in the colour of the lines stay,
+    also when they are a little smaller than the smallest patch the chart may have."""
+    g = grid.copy()
+    rows, cols = g.shape
+    px = drawing.px
+    ids, n = ndi.label(_dots(drawing.labels == drawing.ink, px), np.ones((3, 3)))
+    for k, (rs, cs) in enumerate(ndi.find_objects(ids), 1):
+        r0, r1 = max(rs.start // px - 1, 0), min((rs.stop - 1) // px + 2, rows)
+        c0, c1 = max(cs.start // px - 1, 0), min((cs.stop - 1) // px + 2, cols)
+        part = (ids[r0 * px:r1 * px, c0 * px:c1 * px] == k).reshape(r1 - r0, px, c1 - c0, px).mean(axis=(1, 3))
+        size = part.sum()
+        if size < DOT * min_patch:
+            continue
+        has = (g[r0:r1, c0:c1] == drawing.ink) & (part > 0.3)
+        has.flat[part.argmax()] = True
+        mine = [(int(r) + r0, int(c) + c0) for r, c in np.argwhere(has)]
+        beside = (ids == k)[r0 * px:r1 * px, c0 * px:c1 * px]
+        beside = ndi.binary_dilation(beside, iterations=2) & ~beside
+        around = np.bincount(drawing.labels[r0 * px:r1 * px, c0 * px:c1 * px][beside]).argmax()
+        while len(mine) < max(min_patch, round(size)):
+            near = {(r + dy, c + dx) for r, c in mine for dy, dx in _RING[1::2]} - set(mine)
+            near = [(r, c) for r, c in near if r0 <= r < r1 and c0 <= c < c1]
+            free = [p for p in near if g[p] in (around, drawing.ink) and not any(lines.between(*p, *m) for m in mine
+                    if abs(p[0] - m[0]) + abs(p[1] - m[1]) == 1)]
+            if not free:
+                break
+            # (stitches are wider than they are high: two above each other are the rounder dot)
+            mine.append(max(free, key=lambda p: (round(part[p[0] - r0, p[1] - c0], 2), p[1] == mine[0][1], p)))
+        if len(mine) >= min_patch:
+            for p in mine:
+                g[p] = drawing.ink
+    return g
+
+
 def to_stitches(drawing: Drawing, n_colours: int, min_patch: int = 2) -> np.ndarray:
     """Step 5: the colour of every stitch, (rows, cols)."""
     cover, lines = stitch_cover(drawing, n_colours), Lines(drawing)
@@ -907,7 +1168,7 @@ def to_stitches(drawing: Drawing, n_colours: int, min_patch: int = 2) -> np.ndar
         grid = thin_lines(close_leaks(grid, lines, cover), drawing, cover, lines)
     grid = flatten_bends(trim(grid, cover, lines), cover, drawing.ink)
     if drawing.ink is not None:
-        grid = keep_areas(grid, drawing, lines, cover, min_patch)
+        grid = keep_dots(keep_areas(grid, drawing, lines, cover, min_patch), drawing, lines, min_patch)
     grid = merge_patches(grid, cover, drawing.ink, min_patch)
     return close_leaks(grid, lines, cover)
 
@@ -942,12 +1203,24 @@ def outside_lines(grid: np.ndarray, drawing: Drawing, n_colours: int) -> float:
 
 
 def sort_drawing(rgb: np.ndarray, px: int, soft: float, blends: tuple[np.ndarray, np.ndarray],
-                 palette_rgb: list, distance) -> Drawing:
+                 palette_rgb: list, distance, thin: ThinLines | None = None) -> Drawing:
     """Steps 1 to 4: the picture in yarn colours with even lines."""
     pal = np.array([rgb8_to_oklab(np.array(c)) for c in palette_rgb])
     labels = drop_specks(vote(sort_pixels(rgb, blends, pal, distance), soft, px), px)
     labels = join_areas(labels, rgb, blends[0], palette_rgb, soft, px)
     ink = find_ink(labels, px)
+    # Thin lines, which may not show yet at all: in a colour of their own, or else in the darkest. (Of a
+    # middling colour there are narrow places everywhere: shading, fur.)
+    thin = thin or ThinLines(rgb, px, soft)
+    own, dark = thin.colour(), int(pal[:, 0].argmin())
+    tries = [] if own is None else [int(distance(own[None], pal).argmin())]
+    if ink is None or ink == dark:
+        tries.append(dark)
+    for k in dict.fromkeys(tries):
+        whole = find_hairlines(labels, k, *thin.of(palette_rgb[k]), soft, px)
+        if k == ink or find_ink(whole, px) == k:
+            labels, ink = whole, k
+            break
     if ink is None:
         return Drawing(fit_details(labels, None, px), px, None, sorted=labels)
     even, width, wide = even_lines(labels, ink, px)

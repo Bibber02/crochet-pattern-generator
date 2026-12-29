@@ -71,7 +71,7 @@ and not at all while you look at another tab. The pattern is the same either way
   between the two types below. The report says which it took. If that is not the right one,
   choose it here. *Drawing, cartoon or logo* gives every clearly
   different colour its own yarn, even a small one like a red cape or an eye, draws lines
-  evenly and keeps every colour inside its lines. The report tells how wide the lines are:
+  evenly (thin ones too, one stitch wide) and keeps every colour inside its lines. The report tells how wide the lines are:
   when they come out much thicker than in the picture, or are left out because the chart is
   too small for them, a bigger piece or thinner yarn helps. *Photo or painting* follows the
   shading, in clean areas that are pleasant to work. If a colour you expected is missing,
