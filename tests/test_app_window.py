@@ -163,7 +163,7 @@ def test_my_colours(win, qapp, tmp_path):
 
     from crochetgen.app.window import MainWindow
 
-    again = window.MainWindow(win.settings_store)
+    again = MainWindow(win.settings_store)
     assert again.my_colors() == s.my_colors and again.use_mine.isChecked()
     again.close()
 
