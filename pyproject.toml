@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "crochetgen"
 version = "0.1.0"
-description = "Accurate crochet pattern generation from images (2D) and 3D models (amigurumi)"
+description = "Crochet Pattern Maker: accurate crochet patterns from images (2D) and 3D models (amigurumi)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26", "pillow>=10.1", "scipy>=1.11", "trimesh>=4.0", "networkx>=3.0"]

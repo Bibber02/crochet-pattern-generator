@@ -1,4 +1,4 @@
-# crochetgen
+# Crochet Pattern Maker
 
 Accurate, verifiable crochet pattern generation: images to 2D charts (graphgan,
 C2C, tapestry, filet) and 3D models to amigurumi. Windows first; macOS on Apple

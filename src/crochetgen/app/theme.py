@@ -1,16 +1,21 @@
 """The desktop workspace palette, controls and small resolution-independent icons."""
 
-from PySide6.QtCore import QPointF, Qt
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QPushButton
 
 ACCENT = "#ffad68"
 TEXT = "#e3e6eb"
 MUTED = "#a8b0bd"
 CANVAS = "#202329"
+LOGO = Path(__file__).parent.parent / "data" / "logo.svg"
+LOGO_SMALL = LOGO.with_name("logo-small.svg")  # fewer strands, for 24 pixels and under
 
 # Polylines on a 24-unit grid. Draw in Qt to keep the packaged app independent
-# of external fonts, icon files and SVG plug-ins.
+# of external fonts and icon files. The logo is the exception: data/logo.svg.
 _LINES = {
     "picture": ((3, 4, 21, 4, 21, 20, 3, 20, 3, 4), (3, 16, 9, 10, 15, 16, 18, 13, 21, 16), (16, 8, 16.5, 8)),
     "cube": ((12, 2, 21, 7, 21, 17, 12, 22, 3, 17, 3, 7, 12, 2), (3, 7, 12, 12, 21, 7), (12, 12, 12, 22)),
@@ -62,6 +67,23 @@ def icon(name: str, colour: str = TEXT) -> QIcon:
     return result
 
 
+def paint_logo(p: QPainter, rect: QRectF):
+    """Draw the app's logo, sharp at any size. The painter must not be scaled: small logos are simpler."""
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    QSvgRenderer(str(LOGO_SMALL if rect.width() <= 24 else LOGO)).render(p, rect)
+
+
+def logo(size: int, ratio: float = 1.0) -> QPixmap:
+    """The logo for a screen with the given pixel ratio."""
+    pix = QPixmap(round(size * ratio), round(size * ratio))
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    paint_logo(p, QRectF(pix.rect()))
+    p.end()
+    pix.setDevicePixelRatio(ratio)
+    return pix
+
+
 def button(title, symbol, tip="", *, primary=False):
     b = QPushButton(title)
     b.setIcon(icon(symbol, "#251d16" if primary else TEXT))
@@ -105,7 +127,10 @@ def apply_theme(window):
     if font.pointSizeF() > 0:
         font.setPointSizeF(max(10, font.pointSizeF()))
     window.setFont(font)
-    window.setWindowIcon(icon("yarn", ACCENT))
+    app_icon = QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        app_icon.addPixmap(logo(size))
+    window.setWindowIcon(app_icon)
 
 
 _STYLE = """
