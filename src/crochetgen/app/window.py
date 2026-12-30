@@ -18,7 +18,7 @@ from . import jobs
 from .liveview import CheckPanel, FinishedPanel, LivePanel
 from .paintview import PaintPanel
 from .preview import Gallery, ImageView, Source, sample
-from .theme import ACCENT, apply_theme, button, icon
+from .theme import ACCENT, apply_theme, button, icon, logo
 from .widgets import FileField, JobStrip, Properties, Reader, Section, bar, choices, form, stack
 from .yarncolors import YarnDelegate, ask_yarn, yarn_icon
 
@@ -185,9 +185,9 @@ class MainWindow(QMainWindow):
 
     def _toolbar(self):
         top, row = bar("top", 16)
-        logo = QLabel()
-        logo.setPixmap(icon("yarn", ACCENT).pixmap(30, 30))
-        row.addWidget(logo)
+        mark = QLabel()
+        mark.setPixmap(logo(30, max(2.0, self.devicePixelRatioF())))
+        row.addWidget(mark)
         brand = QLabel(APP_NAME)
         self._brand = brand
         brand.setObjectName("brand")

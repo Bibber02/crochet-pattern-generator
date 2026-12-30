@@ -39,7 +39,7 @@ from .chartstudio import ChartError, ChartStudio
 from .studio import EditError, Studio
 
 INSTRUCTIONS = """\
-Crochet pattern generator: amigurumi patterns from 3D models, and colour charts (graphgan, C2C,
+Crochet Pattern Maker: amigurumi patterns from 3D models, and colour charts (graphgan, C2C,
 tapestry, filet) from pictures; refined by you. Files are read from this computer by absolute path:
 a file attached in the chat is not on this computer, so ask where it is saved.
 

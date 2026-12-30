@@ -1,4 +1,4 @@
-"""crochetgen: accurate crochet pattern generation.
+"""Crochet Pattern Maker (the crochetgen package): accurate crochet pattern generation.
 
 Foundation milestone: pattern model, stitch graph, checker, text writer/parser,
 and a round planner that spreads increases and decreases evenly.
