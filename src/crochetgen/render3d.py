@@ -213,9 +213,11 @@ def colored_preview(positions: np.ndarray, triangles: np.ndarray, rounds: list[l
 def finished_image(finished, *, width: int = 1260, title: str = "", by_piece: bool = False) -> Image.Image:
     """The model above the finished toy (``finish3d.Finished``: every piece simulated, stuffed and
     sewn on), from the front, the side and the back."""
+    from .stitchview import Canvas
+
     turns = (("front", 20.0), ("side", 110.0), ("back", 200.0))
     V0, F0 = finished.model
-    toy = finished.meshes(by_piece=by_piece)
+    toy = finished.meshes(by_piece=by_piece, smooth=0)
     centre = 0.5 * (V0.min(axis=0) + V0.max(axis=0))
     e = np.radians(12)
     rx = np.array([[1, 0, 0], [0, np.cos(e), -np.sin(e)], [0, np.sin(e), np.cos(e)]])
@@ -236,14 +238,20 @@ def finished_image(finished, *, width: int = 1260, title: str = "", by_piece: bo
     f = ImageFont.load_default(size=k * 14)
     if title:
         d.text((k * 10, k * 8), title, fill=INK, font=f)
-    F1 = np.vstack([F + n for (_, F, _), n in zip(toy, np.cumsum([0] + [len(V) for V, _, _ in toy[:-1]]))])
-    rows = [(V0, F0, np.tile(np.array([180.0, 180.0, 185.0]), (len(F0), 1)), "model"),
-            (np.vstack([V for V, _, _ in toy]), F1, np.vstack([C for _, _, C in toy]), "finished toy")]
-    for r, (V, F, C, what) in enumerate(rows):
+    for r, what in enumerate(("model", "finished toy")):
         top = head + r * (row + 26)
         for c, ((name, _), R) in enumerate(zip(turns, views)):
-            mid = top + row / 2 + s * (hi[2] + lo[2]) / 2
-            _draw(d, (V - centre) @ R.T, F, C, k * col * (c + 0.5), k * mid, k * s)
+            canvas = Canvas(k * col, k * row, R, centre + 0.5 * (hi[2] + lo[2]) * R[2], k * s)
+            if r == 0:
+                canvas.mesh(V0, F0, (180, 180, 185))
+            else:
+                for piece, rgb, (V, F, C) in zip(finished.pieces, finished.colours(by_piece), toy):
+                    if piece.stitches is None:
+                        canvas.mesh(V, F, C)
+                    else:
+                        canvas.crochet(piece.stitches, piece.V, rgb)
+            tile = Image.fromarray(canvas.rgba)
+            im.paste(tile, (k * col * c, k * top), tile)
             d.text((k * col * (c + 0.5), k * (top + row + 12)), f"{what}, {name}", fill=INK, font=f, anchor="mm")
     y = k * (head + 2 * (row + 26) + 10)
     d.line([(k * (width - 30 - s), y), (k * (width - 30), y)], fill=INK, width=3 * k)

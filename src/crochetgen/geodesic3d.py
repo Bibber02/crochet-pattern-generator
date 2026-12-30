@@ -602,7 +602,7 @@ def evaluate(target: GeoTarget, p: GeoPlan, *, name: str, terms: Terms, spacing:
         moved = seam_shift(X[sim.rounds[-1]], surf.onto, surf._cache["parent_tree"])
         fit.seam_err = seam_error(np.linalg.norm(moved), p.counts[-1], target.end_length,
                                   target.gauge.stitch_w_cm) / ModelIndex.of(surf).size
-    live.simulated(fit.score, X, sim.triangles)
+    live.simulated(fit.score, X, sim.triangles, sim)
     return GeoResult(pattern, p.counts, sim, fit, target.surf, target.seed, spacing, step, X, vd,
                      p.levels, target.phi, plan=p, compression=compression, rounds=lines)
 

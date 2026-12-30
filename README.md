@@ -260,7 +260,7 @@ as in GLB or OBJ with a material) gets a pattern with colour changes:
 
 - A normal app window: pick a picture or a 3D model (or a simple shape), a few plain
   settings, **Make the pattern**, then read it, look at the pictures, open the PDF and save
-- The work runs on a background thread with a progress bar; errors are shown as plain messages
+- The work runs on a background thread with a moving line while it works; errors are shown as plain messages
 - Settings are remembered between uses
 - Bundled with PyInstaller, so Python doesn't need to be installed separately
 - `build-app.yml` builds a **Windows installer** (Inno Setup, per user, no admin password)
@@ -574,6 +574,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `paint3d.py` | Model colours (vertex, face, texture) on the stitches, yarn choice, colour cleanup |
 | `make3d.py` | Shape or mesh to all output files in one call, report |
 | `finish3d.py` | The finished toy: simulated pieces moved to where the sewing instructions put them |
+| `stitchview.py` | Draws simulated pieces as crochet, stitch by stitch |
 | `yarn.py` | Yarn thickness, fibre, strands and hook to stitch size, gap warnings, yarn amounts |
 | `palette.py` | Ideal colours for a piece and which yarn to add to your own |
 | `studio.py` | A design session: a generated pattern refined by hand, every change simulated, scored and undoable |

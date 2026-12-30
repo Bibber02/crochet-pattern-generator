@@ -40,6 +40,11 @@ class Placed:
     apart: np.ndarray = field(default_factory=lambda: np.zeros(3))  # where it moves when pulled apart, cm
     moved: np.ndarray = field(default_factory=lambda: np.zeros(3))  # from its place on the model to where it touches
     seat: np.ndarray | None = None  # where its open edge is sewn on
+    sim: object = field(default=None, repr=False)  # its simulation, which knows the stitches
+
+    @property
+    def stitches(self):
+        return None if self.sim is None else self.sim.stitches()
 
 
 @dataclass
@@ -57,16 +62,19 @@ class Finished:
                 f"({100 * self.mean_cm / self.size:.1f}% of its length); nine tenths of it is within "
                 f"{10 * self.most_cm:.1f} mm.")
 
-    def meshes(self, apart: float = 0.0, by_piece: bool = False, smooth: int = 1) -> list[tuple]:
-        """[(vertices, faces, colour of each face)] to draw. ``apart``: 0 sewn together, 1 pulled
-        apart; ``by_piece``: each piece in its own colour instead of the yarn's."""
+    def colours(self, by_piece: bool = False) -> list[np.ndarray]:
+        """Each piece's colour at every point: the yarn's, or one per piece."""
         from .render3d import PIECE_COLORS
 
         letters = sorted({p.letter for p in self.pieces})
+        return [np.tile(np.array(PIECE_COLORS[letters.index(p.letter) % len(PIECE_COLORS)], float), (len(p.V), 1))
+                if by_piece else p.yarn for p in self.pieces]
+
+    def meshes(self, apart: float = 0.0, by_piece: bool = False, smooth: int = 1) -> list[tuple]:
+        """[(vertices, faces, colour of each face)] to draw. ``apart``: 0 sewn together, 1 pulled
+        apart; ``by_piece``: each piece in its own colour instead of the yarn's."""
         out = []
-        for p in self.pieces:
-            rgb = (np.tile(np.array(PIECE_COLORS[letters.index(p.letter) % len(PIECE_COLORS)], float), (len(p.V), 1))
-                   if by_piece else p.yarn)
+        for p, rgb in zip(self.pieces, self.colours(by_piece)):
             V, F, C = rounder(p.V, p.F, rgb, smooth)
             out.append((V + apart * p.apart, F, C))
         return out
@@ -249,7 +257,7 @@ def _accuracy(model: Surface, pieces: list[Placed]) -> tuple[float, float]:
 
 def finish_one(model: Surface, geo, rgb_rounds=None, label: str = "") -> Finished:
     """A toy made in one piece."""
-    piece = Placed(0, "A", label, geo.aligned, geo.sim.triangles, yarn_colours(geo.sim, rgb_rounds))
+    piece = Placed(0, "A", label, geo.aligned, geo.sim.triangles, yarn_colours(geo.sim, rgb_rounds), sim=geo.sim)
     mean, most = _accuracy(model, [piece])
     return Finished((model.V, model.F), [piece], float(model.extents()[0]), mean, most, rgb_rounds is not None)
 
@@ -295,7 +303,7 @@ def sew_together(split, results, painted=None, at: dict | None = None,
         rgb = None
         if painted is not None:
             rgb = [painted.palette.rgb[lab] for lab in painted.labels[results.index(r)]]
-        placed[i] = Placed(i, r.letter, p.label, X, F, yarn_colours(geo.sim, rgb), apart, moved, seat)
+        placed[i] = Placed(i, r.letter, p.label, X, F, yarn_colours(geo.sim, rgb), apart, moved, seat, geo.sim)
         return placed[i]
 
     return [place(i) for i in range(len(split.pieces)) if i in of or not unfinished]

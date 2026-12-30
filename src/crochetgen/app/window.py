@@ -145,7 +145,6 @@ class MainWindow(QMainWindow):
         self._running: Workspace | None = None
         self.thread: QThread | None = None
         self.worker = None
-        self._live_piece = None
         self._pending_snap = None
         self._live_timer = QTimer(self)  # leaves the processor to the search between two drawings
         self._live_timer.setSingleShot(True)
@@ -838,8 +837,7 @@ class MainWindow(QMainWindow):
     def _start(self, fn, settings, done, watch: bool | None = None):
         self._running = self.tabs
         self._sync_actions()
-        self._live_piece = None
-        self.progress.setRange(0, 0)  # busy
+        self.progress.setRange(0, 0)  # a moving line; the strip below says which step it is
         self.status.setText("Working… you can leave this window open.")
         self.thread = QThread()
         self.worker = Worker(fn, settings, watch)
@@ -894,8 +892,6 @@ class MainWindow(QMainWindow):
             return
         stages = list(type(stage))
         completed = stages.index(stage)
-        self.progress.setRange(0, len(stages))
-        self.progress.setValue(completed)
         self.job_strip.set_stage(stage.value)
         self.job_strip.detail.setText(f"Step {completed + 1} of {len(stages)}")
         if chart is not None:
@@ -955,15 +951,6 @@ class MainWindow(QMainWindow):
             self.job_strip.set_stage(snap.stage)
         elif snap.sims and self.worker.settings.model is None:
             self.job_strip.set_stage("Comparing stuffed shapes")
-        frac = snap.fraction
-        if snap.piece != self._live_piece or frac is None:
-            self._live_piece = snap.piece
-            self.progress.setRange(0, 0)
-        if frac is not None:
-            if self.progress.maximum() != 1000:
-                self.progress.setRange(0, 1000)
-                self.progress.setValue(0)
-            self.progress.setValue(max(self.progress.value(), int(1000 * frac)))  # never backwards
 
     def stop(self):
         if self.worker is not None and self.thread is not None and self.thread.isRunning():

@@ -38,13 +38,14 @@ class Snapshot:
     score: float | None = None  # closest so far: about how far off the model, as a fraction of its size
     points: np.ndarray | None = None  # its shape: points and triangles, in the model's frame
     triangles: np.ndarray | None = None
+    stitches: object = None  # which patch each stitch covers (``stitchview.Stitches``), in the order made
     model: tuple | None = None  # (V, F) of the model being matched, or None
     axes: np.ndarray | None = None  # the model's main directions (longest first), for the view
     stopping: bool = False
     piece: str = ""
     parts: list | None = None  # the whole model, as the pieces it is cut into: [(V, F)]
     current: tuple = ()  # which of ``parts`` are being made now (two for a pair, e.g. legs)
-    made: dict | None = None  # part -> (V, F): the finished pieces so far, stuffed and sewn on
+    made: dict | None = None  # part -> (V, F, stitches): the finished pieces so far, stuffed and sewn on
     version: int = 0  # changes when the shape changes
 
     @property
@@ -76,14 +77,21 @@ def stopped() -> bool:
     return _stop is not None and _stop.is_set()
 
 
-def simulated(score: float, points: np.ndarray, triangles: np.ndarray) -> None:
-    """One simulation finished, with its score and shape."""
+def simulated(score: float, points: np.ndarray, triangles: np.ndarray, sim=None) -> None:
+    """One simulation finished, with its score and shape. ``sim``: its ``SimResult``, to show the stitches."""
     if _sink is None:
         return
     if _quiet:
         _sink({"sims": 1})
         return
-    _sink({"sims": 1, "score": float(score), "points": points, "triangles": triangles})
+    _sink({"sims": 1, "score": float(score), "points": points, "triangles": triangles, "sim": sim})
+
+
+def _stitches(sim):
+    try:
+        return None if sim is None else sim.stitches()
+    except Exception:  # only a picture: it must never cost the pattern
+        return None
 
 
 def flush() -> None:
@@ -127,7 +135,7 @@ def showing() -> bool:
 
 
 def show_made(made) -> None:
-    """The pieces finished so far, where they go on the toy: {part: (V, F)}. A new dict each time."""
+    """The pieces finished so far, where they go on the toy: {part: (V, F, stitches)}. A new dict each time."""
     if _watch is not None:
         _watch.show_made(made)
 
@@ -167,7 +175,7 @@ class _WorkerSink:
         if self.best is not None:
             b = self.best
             out.update(score=b["score"], points=np.asarray(b["points"], np.float32),
-                       triangles=np.asarray(b["triangles"], np.int32))
+                       triangles=np.asarray(b["triangles"], np.int32), stitches=_stitches(b.get("sim")))
         try:
             self.q.put_nowait(out)
         except Exception:  # a full or closed queue must never stop the search
@@ -277,8 +285,8 @@ class Watch:
 
     def show_made(self, made) -> None:
         with self._lock:
-            self.snap.made = {int(i): (np.asarray(V, np.float32), np.asarray(F, np.int32))
-                              for i, (V, F) in made.items()}
+            self.snap.made = {int(i): (np.asarray(V, np.float32), np.asarray(F, np.int32), stitches)
+                              for i, (V, F, stitches) in made.items()}
             self.snap.version += 1
         self._emit(force=True)
 
@@ -287,7 +295,7 @@ class Watch:
             self.snap.current = tuple(int(i) for i in current)
             self.snap.piece = text
             # the closest shape so far was of the piece before: never show it in this one's place
-            self.snap.score = self.snap.points = self.snap.triangles = None
+            self.snap.score = self.snap.points = self.snap.triangles = self.snap.stitches = None
             self.snap.sims = self.snap.expected = 0
             self.snap.version += 1
         self._emit(force=True)
@@ -295,7 +303,7 @@ class Watch:
     def begin(self, *, model=None, axes=None, piece="") -> None:
         with self._lock:
             s = self.snap
-            s.score = s.points = s.triangles = None
+            s.score = s.points = s.triangles = s.stitches = None
             s.model = model
             s.axes = axes
             if not s.parts:  # with parts, the piece is named by working_on
@@ -324,6 +332,8 @@ class Watch:
                 s.score = msg["score"]
                 s.points = np.asarray(msg["points"], np.float32)
                 s.triangles = np.asarray(msg["triangles"], np.int32)
+                s.stitches = msg["stitches"] if "stitches" in msg else \
+                    _stitches(msg.get("sim")) if self.on_update is not None else None
                 s.version += 1
             if s.expected and s.sims > s.expected:
                 s.expected = s.sims
