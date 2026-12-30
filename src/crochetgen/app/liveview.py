@@ -4,8 +4,9 @@ can be turned with the mouse, how far along the search is, and a Stop button.
 Pieces are drawn as crochet (``stitchview``) and grow round by round, in the order the stitches are
 made. The search itself tests whole patterns, not rounds, so what grows is the closest pattern
 so far; when a closer one is found it is crocheted next. A growing piece costs only its new
-stitches, plain meshes are thinned, turning uses a coarser picture until the mouse rests, and
-the search sends at most a few updates a second, so watching costs the search almost nothing.
+stitches, plain meshes are thinned, and the search sends at most a few updates a second, so
+watching costs the search little. The search often finishes a piece sooner than it can be shown;
+then the picture runs behind, a little faster, so that every piece is seen growing.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ from .theme import button, grid
 
 MAX_FACES = 4000
 FINE_PIXELS = 900_000  # at most, for a picture at rest
-DRAFT_PIXELS = 120_000  # and while it is being turned
-TICK = 0.08  # seconds between steps of a growing piece
+SMOOTH = 0.045  # seconds a drawing may take while turning, before it goes down to the screen's own pixels
+TICK = 0.12  # seconds between steps of a growing piece
 MODEL_RGB = (190, 190, 195)
 SIM_RGB = (235, 150, 120)
 
@@ -80,6 +81,7 @@ class Crochet:
     V: np.ndarray
     stitches: Stitches
     rgb: object
+    solid: bool = False  # whole, with its inside out of sight
 
 
 class _Panel:
@@ -122,7 +124,7 @@ class _Panel:
             self._drawn = 0
             for it in self.items[:self.grow]:
                 if isinstance(it, Crochet):
-                    self.canvas.crochet(it.stitches, it.V, it.rgb)
+                    self.canvas.crochet(it.stitches, it.V, it.rgb, solid=it.solid)
                 else:
                     self.canvas.mesh(*it)
         if self.grow is None or self._drawn >= self.upto:
@@ -151,6 +153,8 @@ class ShapeView(QWidget):
         self.seconds = 0.0  # how long the last drawing took
         self.ratio = 0.5  # how much of the width the left picture gets
         self._draft = False
+        self.pixels = FINE_PIXELS
+        self._fine_seconds = 0.0  # how long drawing everything at its finest takes
         self._rest = QTimer(self)
         self._rest.setSingleShot(True)
         self._rest.setInterval(160)
@@ -238,14 +242,15 @@ class ShapeView(QWidget):
         self._invalidate()
 
     def _turning(self):
-        """Coarse and quick while the view moves; the fine picture follows when it rests."""
+        """Always sharp, but without the extra smoothing of edges if that is too slow to follow the mouse."""
         self._draft = True
         self._rest.start()
         self._invalidate()
 
     def _settle(self):
         self._draft = False
-        self._invalidate()
+        if self._fine_seconds > SMOOTH:
+            self._invalidate()
 
     def _invalidate(self):
         for panel in self.panels:
@@ -260,8 +265,9 @@ class ShapeView(QWidget):
     def _image(self, rect: QRectF, panel: _Panel) -> QImage | None:
         if panel.V is None or rect.width() < 1 or rect.height() < 1:
             return None
-        most = DRAFT_PIXELS if self._draft else FINE_PIXELS
-        ratio = min(2.0 * self.devicePixelRatioF(), (most / (rect.width() * rect.height())) ** 0.5)
+        screen, area = self.devicePixelRatioF(), rect.width() * rect.height()
+        fine = max(min(2.0 * screen, (self.pixels / area) ** 0.5), 1.0)
+        ratio = min(screen, fine) if self._draft and self._fine_seconds > SMOOTH else fine
         w, h = max(1, round(rect.width() * ratio)), max(1, round(rect.height() * ratio))
         if panel.canvas is not None and (panel.canvas.w, panel.canvas.h) != (w, h):
             panel.canvas = None
@@ -301,6 +307,7 @@ class ShapeView(QWidget):
             p.fillRect(left, 0, 1, self.height(), QColor("#424650"))
         p.setPen(QColor("#c7ced8"))
         began = time.perf_counter()
+        whole = any(panel.canvas is None and panel.V is not None for panel in self.panels)
         for rect, panel in zip(rects, self.panels):
             if rect is None:
                 continue
@@ -311,6 +318,8 @@ class ShapeView(QWidget):
                        self.fontMetrics().elidedText(panel.caption, Qt.TextElideMode.ElideRight,
                                                      int(rect.width()) - 12))
         self.seconds = time.perf_counter() - began
+        if whole and not self._draft:
+            self._fine_seconds = self.seconds
         if self.basis is not None and w >= 460 and h >= 280:
             self._axes(p)
         p.end()
@@ -364,8 +373,8 @@ def describe(s: Snapshot) -> str:
 
 _INTRO = ("Comparing stuffed shapes. The closest pattern so far is crocheted round by round. Stop at any time "
           "to keep it.")
-_INTRO_TOY = ("Your toy takes shape piece by piece: orange is being shaped now, cream is finished and grey is "
-              "still to make. Stop at any time to keep the closest pattern so far.")
+_INTRO_TOY = ("Your toy is crocheted round by round: orange is being made now, cream is finished and grey is still "
+              "to make. Stop at any time to keep the closest pattern so far.")
 
 
 class LivePanel(QWidget):
@@ -380,6 +389,7 @@ class LivePanel(QWidget):
         self.intro.setWordWrap(True)
         v.addWidget(self.intro)
         self.view = ShapeView()
+        self.view.pixels = FINE_PIXELS // 2  # leave the processor to the search
         v.addWidget(self.view, 1)
         self.info = QLabel("Starting…")
         self.info.setWordWrap(True)
@@ -409,12 +419,14 @@ class LivePanel(QWidget):
         self._basis_for = None
         self._frame = None
         self._toy_key = None
+        self._whole: dict = {}  # pieces of the toy that have been crocheted here: part -> as they looked then
+        self._growing = None  # the one being crocheted now
+        self._grown, self._ticked = 0.0, time.monotonic()  # how much of it, and when that was
         self._toy_frame = None
         self._small: dict = {}  # thinned pieces: they stay the same for most updates
         self._timer.stop()
         self._snap = None
         self._shown = None  # the snapshot whose shape is crocheted now
-        self._first = True  # the first time for this piece: it grows on the toy as well
 
     def _stop(self) -> None:
         self.stop_btn.setEnabled(False)
@@ -427,15 +439,25 @@ class LivePanel(QWidget):
             old = self._small[key] = (V, thin(V, F, most))
         return old[1]
 
-    def _toy_of(self, s: Snapshot) -> tuple:
-        """What the picture of the toy depends on."""
-        return s.current, s.parts, s.made, self._shown
+    # -- the toy, piece by piece
+    def _next_piece(self):
+        """(part, points, triangles, stitches) to crochet next: a finished piece that was not shown yet,
+        else the closest shape so far of the piece being searched. None: nothing new."""
+        s = self._snap
+        made = s.made or {}
+        for k, piece in made.items():
+            if k not in self._whole and piece[2] is not None:
+                return k, *piece
+        if s.current and s.points is not None and s.stitches is not None:
+            k = s.current[0]
+            if k not in made and (k not in self._whole or self._whole[k].source is not s.points):
+                return k, s.points, s.triangles, s.stitches
+        return None
 
-    def _show_toy(self, s: Snapshot) -> None:
-        """The whole toy as it is now: finished pieces sewn on, the closest shape so far of the piece
-        being made, and the model's own shape for what is still to come."""
-        view, made = self.view, s.made or {}
-        self._toy_key = self._toy_of(s)
+    def _show_toy(self) -> None:
+        """Every piece as far as it has been crocheted here, and the model's own shape for the rest."""
+        s, view = self._snap, self.view
+        made = s.made or {}
         if self._basis_for is not s.parts:
             allV = np.vstack([V for V, _ in s.parts])
             view.set_basis(None, allV, upright=True)
@@ -444,109 +466,140 @@ class LivePanel(QWidget):
             c = 0.5 * (allV.min(axis=0) + allV.max(axis=0))  # one frame, so the toy stays put as it changes
             self._toy_frame = (c, float(np.linalg.norm(allV - c, axis=1).max()))
             self._small.clear()
+        self._toy_key = (s.current, s.parts, s.made, self._growing)
         most = max(400, TOY_FACES // len(s.parts))
-        meshes, now, shown = [], [], self._shown
+        now = self._growing
+        items = []
         for k, (V, F) in enumerate(s.parts):
-            if k in s.current[:1] and shown is not None:
-                now.append(_piece(shown.points, shown.triangles, shown.stitches, SIM_RGB))
-            elif k in made:
-                meshes.append(_piece(*made[k], SIM_RGB if k in s.current else MADE_RGB))
+            if now is not None and k == now.part:
+                continue
+            rgb = SIM_RGB if k in s.current else MADE_RGB
+            if k in self._whole and k in made:
+                items.append(_piece(*made[k], rgb))
+            elif k in self._whole:
+                items.append(_piece(self._whole[k].source, None, self._whole[k].stitches, SIM_RGB))
+            elif k in made and made[k][2] is None:  # its stitches are not known: only the shape
+                items.append(_piece(*made[k], rgb))
             else:
-                meshes.append((*self._thinned(("model", k), V, F, most), TODO_RGB))
-        n = len(made)
-        view.ratio = 1.0 if n == len(s.parts) and not s.current else 0.6  # all made: only the toy is left to see
-        view._invalidate()
-        grow = len(meshes) if self._first and now and isinstance(now[0], Crochet) else None
-        view.set_panel(0, meshes + now, f"Your toy so far  ·  {n} of {len(s.parts)} pieces made", self._toy_frame,
-                       whole=True, grow=grow)
-        if grow is not None:
-            view.set_grown(0, view.panels[1].upto)
+                items.append((*self._thinned(("model", k), V, F, most), TODO_RGB))
+        n = sum(k in self._whole or made[k][2] is None for k in made)
+        self._count = f"{n} of {len(s.parts)} pieces made"
+        upto = 0
+        if now is not None:
+            old = view.panels[1]
+            upto = old.upto if old.grow is not None and old.items[-1].V is now.V else 0
+            items.append(Crochet(now.V, now.stitches, SIM_RGB))
+        view.set_panel(1, items, f"Your toy so far  ·  {self._count}", self._toy_frame, whole=True,
+                       grow=None if now is None else len(items) - 1)
+        if now is not None:
+            view.set_grown(1, upto)
+
+    def finish(self) -> None:
+        """The search is over."""
+        self._timer.stop()
+
+    def crocheted(self) -> set[int]:
+        """The pieces that have been seen growing until they were whole."""
+        return set(self._whole)
 
     def rest(self) -> int:
-        """Milliseconds to wait before drawing the next update, so that watching takes only a small
-        part of one processor, however slow the computer or big the toy."""
-        return int(min(2000, 15000 * self.view.seconds))
+        """Milliseconds until the next update of the search is looked at. The picture has its own pace."""
+        return int(min(500, 100 + 2000 * self.view.seconds))
 
-    # -- crocheting the closest shape so far
-    def _crochet(self, s: Snapshot) -> None:
-        """Start making the shape of ``s``, from its first round."""
-        self._shown = s
-        shape = _piece(s.points, s.triangles, s.stitches, SIM_RGB)
-        grow = 0 if isinstance(shape, Crochet) else None
-        self.view.set_panel(1, [shape], "", self._frame, grow=grow)
-        if grow is None:  # the stitches are not known: only the shape
-            self.view.panels[1].caption = "Closest stuffed shape so far"
-            return
-        self._seconds = growing_time(s.stitches.rounds)
+    # -- crocheting
+    def _start(self, part: int, points, stitches) -> None:
+        """Start making a piece, from its first round."""
+        self._growing = _Growing(part, points, np.asarray(points, float), stitches)
         self._grown = 0.0
         self._ticked = time.monotonic()
+        if self._snap.parts:
+            self._show_toy()
+        else:
+            self.view.set_panel(1, [Crochet(self._growing.V, stitches, SIM_RGB)], "", self._frame, grow=0)
         self._timer.start(int(1000 * TICK))
 
     def _tick(self) -> None:
-        """The next few stitches. When the piece is whole and a closer shape was found, make that one."""
-        panel = self.view.panels[1]
-        if panel.grow is None:
+        """The next few stitches; after the last one, the next piece."""
+        now, s = self._growing, self._snap
+        if now is None:
+            self._go_on()
             return
-        now = time.monotonic()
-        self._grown += min((now - self._ticked) / self._seconds, 0.1)
-        self._ticked = now
-        if panel.upto >= panel.total:
-            newest = self._snap
-            if newest is not None and newest.stitches is not None and newest.points is not self._shown.points:
-                self._first = False
-                self._crochet(newest)
-                if newest.parts:
-                    self._show_toy(newest)
-            return  # else wait: the next closer shape starts it again
-        self._grow_to(max(panel.upto + 1, int(self._grown * panel.total)))
-        self._timer.start(int(1000 * (TICK if panel.upto < panel.total else 0.8)))
+        panel = self.view.panels[1]
+        behind = sum(k not in self._whole for k in s.made or {} if k != now.part)
+        t = time.monotonic()
+        self._grown += min((t - self._ticked) * (1 + behind) / growing_time(now.stitches.rounds), 0.1)
+        self._ticked = t
+        upto = min(max(panel.upto + 1, int(self._grown * panel.total)), panel.total)
+        self.view.set_grown(1, upto)
+        caption = f"Round {panel.at()[1]} of {now.stitches.rounds}  ·  "
+        self.view.set_grown(1, upto, caption + (self._count if s.parts else "closest so far"))
+        if upto < panel.total:
+            self._timer.start(int(1000 * TICK))
+            return
+        self._whole[now.part] = now
+        self._growing = None
+        if s.parts:
+            self._timer.start(100 if behind else 600)  # a moment to look at it
+        else:
+            self._timer.start(800)
 
-    def _grow_to(self, upto: int) -> None:
-        view, s = self.view, self._shown
-        panel = view.panels[1]
-        view.set_grown(1, upto)
-        view.set_grown(1, upto, f"Closest so far  ·  round {panel.at()[1]} of {s.stitches.rounds}")
-        if self._first and view.panels[0].grow is not None:
-            view.set_grown(0, upto)
+    def _go_on(self) -> None:
+        """Nothing is being crocheted: start the next piece, if there is one."""
+        s = self._snap
+        if s is None or self._growing is not None:
+            return
+        if s.parts:
+            piece = self._next_piece()
+            if piece is not None:
+                self._start(piece[0], piece[1], piece[3])
+            elif self._toy_key is None or self._toy_key[0] != s.current or any(
+                    a is not b for a, b in zip(self._toy_key[1:], (s.parts, s.made, None))):  # recoloured
+                self._show_toy()
+        elif s.points is not None and s.stitches is not None:
+            old = self._whole.get(0)
+            if old is None or old.source is not s.points:
+                self._start(0, s.points, s.stitches)
 
     def show_snapshot(self, s: Snapshot) -> None:
         view = self.view
-        left_key = (s.current, id(s.model[0]) if s.model is not None else None)
-        if left_key != self._left_key:
-            self._left_key = left_key
-            if s.model is not None and not s.parts:
-                if self._basis_for is not s.model[0]:
-                    view.set_basis(s.axes, s.model[0])
-                    self._basis_for = s.model[0]
-                view.set_panel(0, [(s.model[0], s.model[1], MODEL_RGB)], "Your model")
+        changed = s.version != self._version
+        self._version, self._snap = s.version, s
+        self.info.setText(describe(s))
+        if s.parts:
+            if not self._timer.isActive():
+                self._go_on()
+            return
+        model_key = id(s.model[0]) if s.model is not None else None
+        if model_key != self._left_key:
+            self._left_key = model_key
             self._frame = None
             if s.model is not None:
                 V = s.model[0]
+                view.set_basis(s.axes, V)
+                view.set_panel(0, [(V, s.model[1], MODEL_RGB)], "Your model")
                 c = V.mean(axis=0)
                 self._frame = (c, float(np.linalg.norm(V - c, axis=1).max()))
-            self._version = -1  # the shape needs drawing in the new frame too
-            self._shown, self._first = None, True
-            self._timer.stop()
-        self._snap = s
-        changed = s.version != self._version
-        self._version = s.version
         if s.points is None:
-            if changed:
-                self._shown, self._first = None, True
+            if changed or view.panels[1].V is None:  # a new search: nothing of the one before
                 self._timer.stop()
-                if s.current or not s.parts:
-                    view.set_panel(1, [], "The first shapes are being tested…", self._frame)
-                elif s.made:
-                    view.set_panel(1, [], "Every piece is made")
-        elif self._shown is None or s.stitches is None and changed:
-            self._crochet(s)
-        elif not self._timer.isActive() and s.points is not self._shown.points:
-            self._timer.start(0)  # the piece before is whole: this one is next
-        if s.parts:
-            old, new = self._toy_key, self._toy_of(s)
-            if old is None or old[0] != new[0] or any(a is not b for a, b in zip(old[1:], new[1:])):
-                self._show_toy(s)
-        self.info.setText(describe(s))
+                self._growing = None
+                self._whole.clear()
+                view.set_panel(1, [], "The first shapes are being tested…", self._frame)
+        elif s.stitches is None:  # only the shape is known
+            if changed:
+                view.set_panel(1, [(s.points, s.triangles, SIM_RGB)], "Closest stuffed shape so far", self._frame)
+        elif not self._timer.isActive():
+            self._go_on()
+
+
+@dataclass
+class _Growing:
+    """A piece being crocheted in the picture."""
+
+    part: int
+    source: object  # the points as they came, to tell one shape from the next
+    V: np.ndarray
+    stitches: Stitches
 
 
 def growing_time(rounds: int) -> float:
@@ -556,7 +609,7 @@ def growing_time(rounds: int) -> float:
 
 def _piece(V, F, stitches, rgb):
     """A simulated piece to draw: as crochet when its stitches are known."""
-    return (*thin(V, F), rgb) if stitches is None else Crochet(np.asarray(V, float), stitches, rgb)
+    return (*thin(V, F), rgb) if stitches is None else Crochet(np.asarray(V, float), stitches, rgb, solid=True)
 
 
 class FinishedPanel(QWidget):
@@ -579,7 +632,7 @@ class FinishedPanel(QWidget):
         self.apart_end = QLabel("Separated")
         self.by_piece = QCheckBox("Colour by piece")
         self.play_btn = button("Watch it being made", "play", "See every piece appear round by round")
-        self.play_btn.clicked.connect(self._play)
+        self.play_btn.clicked.connect(self._play_or_skip)
         bar.addWidget(self.apart_label)
         bar.addWidget(self.apart, 1)
         bar.addWidget(self.apart_end)
@@ -598,7 +651,9 @@ class FinishedPanel(QWidget):
         self.apart.valueChanged.connect(self._draw)
         self.by_piece.toggled.connect(self._draw)
 
-    def show_finished(self, finished) -> None:
+    def show_finished(self, finished, crocheted: set | None = None) -> None:
+        """``crocheted``: the pieces (by their number in the split) that were already seen growing; the
+        others are crocheted here first. None: show the finished toy at once."""
         self.finished = None  # no drawing while the controls are set
         several = len(finished.pieces) > 1
         for w in (self.apart_label, self.apart, self.apart_end, self.by_piece):
@@ -615,26 +670,40 @@ class FinishedPanel(QWidget):
         c = 0.5 * (V.min(axis=0) + V.max(axis=0))
         self.view.set_panel(0, [(*thin(V, F, 2 * MAX_FACES), MODEL_RGB)], "Your model", whole=True, frame=(c, float(np.linalg.norm(V - c, axis=1).max())))
         self._draw()
+        if crocheted is not None and any(p.index not in crocheted for p in finished.pieces) \
+                and all(p.stitches is not None for p in finished.pieces):
+            self._play(crocheted)
 
-    def _draw(self, *_, grow: int | None = None) -> None:
+    def _draw(self, *_, done: set | None = None) -> None:
+        """The finished toy, or with ``done`` only those pieces, and the rest ready to be crocheted."""
         if self.finished is None:
             return
         f = self.finished
         self._timer.stop()
-        self.play_btn.setText("Watch it being made" if grow is None else "Show the finished toy")
+        self.play_btn.setText("Watch it being made" if done is None else "Show the finished toy")
         apart = self.apart.value() / 100
-        plain = f.meshes(apart=apart, by_piece=self.by_piece.isChecked(), smooth=0)
-        items = [mesh if p.stitches is None else Crochet(p.V + apart * p.apart, p.stitches, rgb)
-                 for p, rgb, mesh in zip(f.pieces, f.colours(self.by_piece.isChecked()), plain)]
+        by_piece = self.by_piece.isChecked()
+        plain = f.meshes(apart=apart, by_piece=by_piece, smooth=0)
+        items = [mesh if p.stitches is None else Crochet(p.V + apart * p.apart, p.stitches, rgb, solid=apart == 0)
+                 for p, rgb, mesh in zip(f.pieces, f.colours(by_piece), plain)]
+        self._order = list(f.pieces)
+        grow = None
+        if done is not None:
+            order = sorted(range(len(items)), key=lambda k: f.pieces[k].index not in done)
+            items, self._order = [items[k] for k in order], [f.pieces[k] for k in order]
+            grow = sum(p.index in done for p in f.pieces)
         self.view.set_panel(1, items, "The finished toy", self.view.panels[0].frame, whole=True, grow=grow)
 
-    def _play(self) -> None:
-        """Crochet the toy again, piece by piece, or skip to the end."""
+    def _play_or_skip(self) -> None:
         if self._timer.isActive():
             self._draw()
-            return
-        self._draw(grow=0)
-        self._seconds = min(sum(growing_time(p.stitches.rounds) for p in self.finished.pieces), 40.0)
+        else:
+            self._play(set())
+
+    def _play(self, done: set) -> None:
+        """Crochet the toy piece by piece, except what is already ``done``."""
+        self._draw(done=done)
+        self._seconds = min(sum(growing_time(p.stitches.rounds) for p in self._order if p.index not in done), 40.0)
         self._grown = 0.0
         self._ticked = time.monotonic()
         self._timer.start()
@@ -651,7 +720,7 @@ class FinishedPanel(QWidget):
             self._draw()
             return
         k, rnd = panel.at()
-        p = self.finished.pieces[k]
+        p = self._order[k]
         name = f"{p.label[:1].upper()}{p.label[1:]}  ·  " if p.label else ""
         panel.caption = f"{name}round {rnd} of {p.stitches.rounds}"
 

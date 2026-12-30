@@ -51,11 +51,11 @@ to a different tab or workspace, click **Show progress** to return to the job.
 - **2D Chart** has six steps. Once the colours and stitches are in place,
   **Chart preview** shows the grid while the app checks the instructions and
   writes the files. Steps can take different amounts of time.
-- **3D Amigurumi** shows the toy itself taking shape in **Watch it work**. Pieces that
-  are finished appear stuffed and sewn on in cream, the piece being shaped now is orange,
-  and grey pieces are still to make. The app tests whole patterns, and crochets the closest
-  one so far for you, stitch by stitch and round by round. When it finds a closer one, it
-  makes that one next.
+- **3D Amigurumi** shows the toy being crocheted in **Watch it work**, round by round and
+  piece by piece. The piece being made is orange, finished pieces are cream, and grey pieces
+  are still to make. The app tests whole patterns and shows you the closest one so far. It is
+  often faster than the picture. Pieces you haven't seen yet are then crocheted in the
+  **Finished toy** tab. Click **Show the finished toy** there to skip to the end.
   The count shows how many shapes have been tested for the current piece.
   A search can finish before reaching the upper limit.
 
@@ -150,8 +150,8 @@ for an egg, oval, cone or cylinder.
   preparation setting or size. The text below the picture says how big the stitches
   will be and about how many there are. If the thinnest part would get too few stitches to
   look right, it also says how big the toy should be instead.
-- While an amigurumi is being made, the **Watch it work** tab shows the toy so far next to
-  the closest shape found for the current piece (simulated and stuffed), how many patterns
+- While an amigurumi is being made, the **Watch it work** tab shows the toy so far
+  (simulated and stuffed), how many patterns
   have been tested and about how long is left. Drag the shapes to turn them. If the
   shape already looks good enough, press **Stop and keep closest**. The app
   finishes the patterns it is testing at that moment and gives you the closest one.

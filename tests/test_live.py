@@ -104,12 +104,28 @@ def test_the_whole_toy_grows_piece_by_piece(tmp_path):
         if now.current != before.current:
             assert now.points is None and now.sims == 0
     panel = LivePanel()
-    colours = set()
-    for x in toy:
+    colours, grew = set(), []
+
+    def go_on():
+        panel._ticked -= 0.2
+        panel._tick()
+        now = panel._growing
+        if now is not None and (not grew or grew[-1] != now.part):
+            grew.append(now.part)
+        for item in panel.view.panels[1].items:
+            colours.add(tuple(getattr(item, "rgb", item[2] if isinstance(item, tuple) else None)))
+
+    for x in toy:  # the search is much faster than the picture
         panel.show_snapshot(x)
-        colours |= {tuple(getattr(x, "rgb", x[2] if isinstance(x, tuple) else None)) for x in panel.view.panels[0].items}
+        go_on()
+    assert len(panel.crocheted()) < n
+    for _ in range(2000):
+        if len(panel.crocheted()) == n:
+            break
+        go_on()
+    assert sorted(set(grew)) == list(range(n))  # no piece is skipped
     assert colours == {MADE_RGB, SIM_RGB, TODO_RGB}
-    assert "Every piece is made" in panel.info.text() and panel.view.ratio == 1.0
+    assert "Every piece is made" in panel.info.text()
     panel.resize(700, 500)
     panel.grab()
     assert 0 <= panel.rest() <= 2000

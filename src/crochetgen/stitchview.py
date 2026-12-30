@@ -20,7 +20,7 @@ import numpy as np
 
 LIGHT = np.array([-0.45, -0.72, 0.53])  # x right, y away from the camera, z up
 LIGHT = LIGHT / np.linalg.norm(LIGHT)
-BATCH = 1_500_000  # candidate pixels handled at once
+CHUNK = 40_000  # pixels coloured at once, by one thread
 
 
 @dataclass
@@ -193,16 +193,26 @@ class Canvas:
         rgb = np.broadcast_to(np.asarray(rgb, np.float32), (len(F), 3))
         self._fill(self._view(V)[F], N.astype(np.float32), rgb)
 
-    def crochet(self, stitches: Stitches, X: np.ndarray, rgb, first: int = 0, last: int | None = None) -> None:
+    def crochet(self, stitches: Stitches, X: np.ndarray, rgb, first: int = 0, last: int | None = None,
+                solid: bool = False) -> None:
         """Stitches ``first`` up to ``last`` of a piece whose points are at ``X``. ``rgb``: one
-        colour, or one per point of the piece."""
+        colour, or one per point of the piece. ``solid``: a whole piece whose inside cannot be seen,
+        so its far side is left out."""
         P = stitches.points(X)
-        N = patch_normals(stitches, P)[first:last] @ self.turn.T
+        N = patch_normals(stitches, P)
+        away = None
+        if solid:
+            out = np.einsum("ij,ij->", (P - P.mean(axis=(0, 1))).mean(axis=1), N.mean(axis=1))  # which way is out
+            away = (N @ self.turn[1]).min(axis=1) if out > 0 else -(N @ self.turn[1]).max(axis=1)
+        N = N[first:last] @ self.turn.T
         P = P[first:last]
-        if not len(P):
-            return
         rgb = np.asarray(rgb, np.float32)
         rgb = np.broadcast_to(rgb, (len(P), 3)) if rgb.ndim == 1 else rgb[stitches.stitch[first:last]]
+        if away is not None:
+            seen = away[first:last] < 0.2
+            P, N, rgb = P[seen], N[seen], rgb[seen]
+        if not len(P):
+            return
         across = _unit(_across(P) @ self.turn.T)
         up = _unit((P[:, 6] - P[:, 2]) @ self.turn.T)
         width = np.linalg.norm(_across(P), axis=1) * self.scale
@@ -216,58 +226,92 @@ class Canvas:
                    np.repeat(across, len(tri), axis=0).astype(np.float32), np.repeat(up, len(tri), axis=0).astype(np.float32), clear)
 
     def _fill(self, T, N, rgb, uv=None, across=None, up=None, clear=0.0) -> None:
-        x, y = T[..., 0], T[..., 2]
-        x0 = np.clip(np.ceil(x.min(axis=1) - 0.5), 0, self.w).astype(np.int64)
-        x1 = np.clip(np.floor(x.max(axis=1) - 0.5) + 1, 0, self.w).astype(np.int64)
+        """Triangles ``T`` (n, 3 corners, x/depth/y). Each row of pixels in a triangle is one run, whose ends
+        follow from the triangle's edges, so no pixel outside a triangle is looked at."""
+        x, z, y = (T[..., k] for k in range(3))
+        area = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
         y0 = np.clip(np.ceil(y.min(axis=1) - 0.5), 0, self.h).astype(np.int64)
         y1 = np.clip(np.floor(y.max(axis=1) - 0.5) + 1, 0, self.h).astype(np.int64)
-        area = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
-        bw = np.maximum(x1 - x0, 0)
-        count = bw * np.maximum(y1 - y0, 0)
-        keep = np.flatnonzero((count > 0) & (np.abs(area) > 1e-9))
+        keep = np.flatnonzero((y1 > y0) & (np.abs(area) > 1e-9) & (x.max(axis=1) > 0) & (x.min(axis=1) < self.w))
         if not len(keep):
             return
-        total = np.cumsum(count[keep])
-        cuts = np.searchsorted(total, np.arange(BATCH, total[-1], BATCH))
-        hits = []
-        for ids in np.split(keep, np.unique(cuts)):
-            if not len(ids):
-                continue
-            c = count[ids]
-            t = np.repeat(ids, c)
-            k = np.arange(len(t)) - np.repeat(np.cumsum(c) - c, c)
-            row, col = np.divmod(k, bw[t])
-            px, py = x0[t] + col, y0[t] + row
-            fx, fy = px + 0.5 - x[t, 0], py + 0.5 - y[t, 0]
-            b1 = (fx * (y[t, 2] - y[t, 0]) - fy * (x[t, 2] - x[t, 0])) / area[t]
-            b2 = (fy * (x[t, 1] - x[t, 0]) - fx * (y[t, 1] - y[t, 0])) / area[t]
-            ok = (b1 >= -1e-6) & (b2 >= -1e-6) & (b1 + b2 <= 1 + 1e-6)
-            t, b1, b2 = t[ok], b1[ok], b2[ok]
-            at = py[ok] * self.w + px[ok]
-            z = (T[t, 0, 1] + b1 * (T[t, 1, 1] - T[t, 0, 1]) + b2 * (T[t, 2, 1] - T[t, 0, 1])).astype(np.float32)
-            ok = z < self.depth[at]
-            t, b1, b2, at, z = t[ok], b1[ok], b2[ok], at[ok], z[ok]
-            np.minimum.at(self.depth, at, z)
-            hits.append((t, b1, b2, at, z))
-        if not hits:
+        x, y, z, area, y0, y1 = (a[keep] for a in (x, y, z, area, y0, y1))
+        # the weights of the second and third corner: at + right * column + down * row
+        right = np.stack([y[:, 2] - y[:, 0], y[:, 0] - y[:, 1]], axis=1) / area[:, None]
+        down = np.stack([x[:, 0] - x[:, 2], x[:, 1] - x[:, 0]], axis=1) / area[:, None]
+        at0 = right * (0.5 - x[:, :1]) + down * (0.5 - y[:, :1])
+        n = y1 - y0
+        t = np.repeat(np.arange(len(n)), n)
+        row = np.arange(len(t)) - np.repeat(np.cumsum(n) - n, n) + y0[t]
+        b = at0[t] + down[t] * row[:, None]
+        value = np.c_[1 - b.sum(axis=1), b] + 1e-7
+        slope = np.c_[-right.sum(axis=1), right][t]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cross = -value / slope
+        left = np.where(slope > 0, cross, -np.inf).max(axis=1)
+        end = np.where(slope < 0, cross, np.inf).min(axis=1)
+        end[((slope == 0) & (value < 0)).any(axis=1)] = -1
+        c0 = np.ceil(np.clip(left, 0, self.w)).astype(np.int64)
+        n = np.floor(np.clip(end, -1, self.w - 1)).astype(np.int64) + 1 - c0
+        full = np.flatnonzero(n > 0)
+        if not len(full):
             return
-        t, b1, b2, at, z = (np.concatenate(a) for a in zip(*hits))
-        seen = z == self.depth[at]
-        t, at = t[seen], at[seen]
-        b = np.stack([1 - b1[seen] - b2[seen], b1[seen], b2[seen]], axis=1).astype(np.float32)
-        n = np.einsum("ij,ijk->ik", b, N[t])
-        n = _unit(np.where(n[:, 1:2] > 0, -n, n))  # towards the camera
-        ao = 1.0
+        t, row, b, c0, n = t[full], row[full], b[full], c0[full], n[full]
+        b = b + right[t] * c0[:, None]  # at the start of the run
+        # the depth along each run, then the nearest of everything at each pixel
+        dz = z[:, 1:] - z[:, :1]
+        z_right = (right * dz).sum(axis=1)[t].astype(np.float32)
+        z_start = (z[t, 0] + (b * dz[t]).sum(axis=1)).astype(np.float32)
+        run = np.repeat(np.arange(len(n), dtype=np.int32), n)
+        col = (np.arange(len(run)) - np.repeat(np.cumsum(n) - n, n)).astype(np.float32)
+        at = np.arange(len(run)) + np.repeat(row * self.w + c0 - np.cumsum(n) + n, n)
+        d = z_start[run] + z_right[run] * col
+        near = np.flatnonzero(d < self.depth[at])
+        at, d = at[near], d[near]
+        np.minimum.at(self.depth, at, d)
+        won = np.flatnonzero(d == self.depth[at])
+        near, at = near[won], at[won]
+        run, col = run[near], col[near]
+        t = t[run]
+        b = (b.astype(np.float32)[run] + right.astype(np.float32)[t] * col[:, None])
+        tri = keep[t]
+
+        def paint(part: slice) -> None:
+            self._light(at[part], tri[part], b[part, 0:1], b[part, 1:2], N, rgb, uv, across, up, clear)
+
+        cuts = [slice(k, k + CHUNK) for k in range(0, len(at), CHUNK)]
+        if len(cuts) == 1:
+            paint(cuts[0])
+        else:
+            list(_pool().map(paint, cuts))
+
+    def _light(self, at, t, b1, b2, N, rgb, uv, across, up, clear) -> None:
+        """The colour of pixels ``at``, each in triangle ``t``."""
+        first = N[:, 0].take(t, axis=0)
+        n = first + b1 * (N[:, 1].take(t, axis=0) - first) + b2 * (N[:, 2].take(t, axis=0) - first)
+        n = np.where(n[:, 1:2] > 0, -n, n)  # towards the camera
+        colour = rgb.take(t, axis=0)
         if uv is not None and clear > 0:
             du, dv, shade = _relief()
-            q = np.einsum("ij,ijk->ik", b, uv[t])
+            first = uv[:, 0].take(t, axis=0)
+            q = first + b1 * (uv[:, 1].take(t, axis=0) - first) + b2 * (uv[:, 2].take(t, axis=0) - first)
             size = len(du)
-            i = np.clip((q[:, 1] * size).astype(np.int64), 0, size - 1)
-            j = np.clip((q[:, 0] * size).astype(np.int64), 0, size - 1)
-            n = _unit(n - clear * (du[i, j][:, None] * across[t] + dv[i, j][:, None] * up[t]))
-            ao = (1 - clear + clear * shade[i, j])[:, None]
-        light = np.clip(n @ LIGHT.astype(np.float32), 0, 1)[:, None]
-        colour = rgb[t] * ao * (0.40 + 0.70 * light)
-        out = self.rgba.reshape(-1, 4)
-        out[at, :3] = np.clip(colour, 0, 255).astype(np.uint8)
-        out[at, 3] = 255
+            cell = np.clip((q * size).astype(np.int32), 0, size - 1)
+            cell = cell[:, 1] * size + cell[:, 0]
+            n = n * (1 / np.sqrt((n * n).sum(axis=1)))[:, None]
+            n -= (clear * du.ravel()[cell])[:, None] * across.take(t, axis=0)
+            n -= (clear * dv.ravel()[cell])[:, None] * up.take(t, axis=0)
+            colour = colour * (1 - clear + clear * shade.ravel()[cell])[:, None]
+        light = np.clip((n @ LIGHT.astype(np.float32)) / np.sqrt(np.maximum((n * n).sum(axis=1), 1e-12)), 0, 1)
+        out = np.empty((len(at), 4), np.uint8)
+        out[:, :3] = np.minimum(colour * (0.40 + 0.70 * light)[:, None], 255)
+        out[:, 3] = 255
+        self.rgba.reshape(-1, 4).view(np.uint32)[at] = out.view(np.uint32)
+
+
+@lru_cache(maxsize=1)
+def _pool():
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    return ThreadPoolExecutor(min(4, os.cpu_count() or 1), thread_name_prefix="stitches")
