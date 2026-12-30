@@ -35,6 +35,17 @@ def _wait(qapp, cond, timeout=300):
     assert cond(), "the job did not finish in time"
 
 
+def test_logo_is_drawn_in_the_top_bar_and_window_icon(win):
+    from PySide6.QtCore import QSize
+
+    from crochetgen.app.theme import logo
+
+    assert not logo(30).toImage().allGray()  # an SVG that can't be read draws nothing
+    assert QSize(16, 16) in win.windowIcon().availableSizes()
+    marks = [m for m in win.findChildren(QtWidgets.QLabel) if m.pixmap().deviceIndependentSize().toSize() == QSize(30, 30)]
+    assert len(marks) == 1
+
+
 def test_missing_file_is_asked_for(win):
     win.kind_flat.setChecked(True)
     job, problem = win.gather()
@@ -292,14 +303,3 @@ def test_going_back_from_the_check(win, qapp, tmp_path):
     win.check_panel.back_btn.click()
     assert win.tabs.indexOf(win.check_panel) < 0 and win.outcome is None
     assert "again" in win.status.text()
-
-
-def test_logo_is_drawn_in_the_top_bar_and_window_icon(win):
-    from PySide6.QtCore import QSize
-
-    from crochetgen.app.theme import logo
-
-    assert not logo(30).toImage().allGray()  # an SVG that can't be read draws nothing
-    assert QSize(16, 16) in win.windowIcon().availableSizes()
-    marks = [m for m in win.findChildren(QtWidgets.QLabel) if m.pixmap().deviceIndependentSize().toSize() == QSize(30, 30)]
-    assert len(marks) == 1
