@@ -1,36 +1,50 @@
-"""Draw the app icon (a ball of yarn with a hook): packaging/icon.png, icon.ico and icon.icns."""
+"""Draw the app icon: packaging/icon.png, icon.ico and icon.icns.
+
+It is the logo in the app's top bar (the "yarn" symbol in crochetgen/app/theme.py) on a tile in the
+top bar's colour, so it shows up on light and dark desktops. Run it again when that logo changes.
+"""
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 
-S = 1024
+from crochetgen.app.theme import ACCENT, paint_icon
+
+TILE = "#191b20"  # the top bar
 here = Path(__file__).parent
-im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-d = ImageDraw.Draw(im)
-c, r = S * 0.46, S * 0.36
-d.ellipse([c - r, c - r, c + r, c + r], fill=(214, 92, 120), outline=(150, 50, 80), width=18)
-# yarn strands: arcs across the ball, clipped to it
-ball = im
-im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-d = ImageDraw.Draw(im)
-for i, off in enumerate((-0.6, -0.3, 0.0, 0.3, 0.6)):
-    k = r * (1.0 - abs(off) * 0.4)
-    box = [c - k * 1.6 + off * r, c - k, c + k * 0.4 + off * r, c + k]
-    d.arc(box, -70, 70, fill=(250, 200, 210), width=22)
-for off in (-0.45, 0.0, 0.45):
-    box = [c - r * 0.95, c - r * 1.5 + off * r, c + r * 0.95, c + r * 0.5 + off * r]
-    d.arc(box, 25, 155, fill=(170, 60, 95), width=16)
-mask = Image.new("L", (S, S), 0)
-ImageDraw.Draw(mask).ellipse([c - r + 14, c - r + 14, c + r - 14, c + r - 14], fill=255)
-ball.paste(im, (0, 0), Image.composite(im, Image.new("RGBA", (S, S)), mask).getchannel("A"))
-im = ball
-d = ImageDraw.Draw(im)
-# loose end and hook
-d.line([(c + r * 0.6, c + r * 0.75), (S * 0.80, S * 0.92), (S * 0.95, S * 0.86)], fill=(214, 92, 120), width=26,
-       joint="curve")
-d.line([(S * 0.62, S * 0.06), (S * 0.92, S * 0.70)], fill=(120, 130, 150), width=40)
-d.arc([S * 0.55, S * 0.02, S * 0.69, S * 0.14], 160, 360, fill=(120, 130, 150), width=34)
-im.save(here / "icon.png")
-im.save(here / "icon.ico", sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-im.save(here / "icon.icns")
+
+
+def draw(size: int, margin: float = 0.0) -> Image.Image:
+    """The icon at one size; margin is the empty border as a share of the size."""
+    im = QImage(size, size, QImage.Format.Format_RGBA8888)
+    im.fill(Qt.GlobalColor.transparent)
+    p = QPainter(im)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(size * margin, size * margin)
+    tile = size * (1 - 2 * margin)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(TILE))
+    p.drawRoundedRect(QRectF(0, 0, tile, tile), tile * 0.22, tile * 0.22)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    logo = tile * (0.88 if size <= 48 else 0.72)  # larger on the tile when small, to stay readable
+    p.translate(tile / 2, tile / 2)
+    p.scale(logo / 24, logo / 24)
+    p.translate(-12.5, -11.5)  # the middle of the symbol, with its loose end
+    paint_icon(p, "yarn", ACCENT)
+    p.end()
+    return Image.frombytes("RGBA", (size, size), bytes(im.constBits()), "raw", "RGBA", im.bytesPerLine())
+
+
+def save(name: str, sizes, margin: float = 0.0):
+    """Every size is drawn on its own rather than shrunk from the largest, so small ones stay sharp."""
+    images = [draw(s, margin) for s in sizes]
+    images[-1].save(here / name, sizes=[(s, s) for s in sizes], append_images=images[:-1])
+
+
+draw(1024).save(here / "icon.png")
+save("icon.ico", (16, 20, 24, 32, 40, 48, 64, 128, 256))
+# Mac icons keep an empty border, so they match the size of the others in the Dock
+mac = {s: draw(s, 0.098) for s in (32, 64, 128, 256, 512, 1024)}
+mac[1024].save(here / "icon.icns", append_images=[mac[s] for s in (32, 64, 128, 256, 512)])
 print("icons written")

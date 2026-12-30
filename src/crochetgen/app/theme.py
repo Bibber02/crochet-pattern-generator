@@ -38,25 +38,30 @@ _CIRCLES = {"yarn": [(11, 11, 9)],
             "tune": [(9, 5, 2), (16, 12, 2), (8, 19, 2)]}
 
 
+def paint_icon(p: QPainter, name: str, ink: str):
+    """Draw a symbol on the painter's 24-unit grid (also used for the app icon, packaging/make_icon.py)."""
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(ink), 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                  Qt.PenJoinStyle.RoundJoin))
+    for x, y, r in _CIRCLES.get(name, ()):
+        p.drawEllipse(QPointF(x, y), r, r)
+    for line in _LINES[name]:
+        shape = QPolygonF([QPointF(x, y) for x, y in zip(line[::2], line[1::2])])
+        if name == "play":
+            p.setBrush(QColor(ink))
+            p.drawPolygon(shape)
+        else:
+            p.drawPolyline(shape)
+
+
 def icon(name: str, colour: str = TEXT) -> QIcon:
     result = QIcon()
     for mode, ink in ((QIcon.Mode.Normal, colour), (QIcon.Mode.Disabled, "#757d8b")):
         pix = QPixmap(72, 72)
         pix.fill(Qt.GlobalColor.transparent)
         p = QPainter(pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.scale(3, 3)
-        p.setPen(QPen(QColor(ink), 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                      Qt.PenJoinStyle.RoundJoin))
-        for x, y, r in _CIRCLES.get(name, ()):
-            p.drawEllipse(QPointF(x, y), r, r)
-        for line in _LINES[name]:
-            shape = QPolygonF([QPointF(x, y) for x, y in zip(line[::2], line[1::2])])
-            if name == "play":
-                p.setBrush(QColor(ink))
-                p.drawPolygon(shape)
-            else:
-                p.drawPolyline(shape)
+        paint_icon(p, name, ink)
         p.end()
         result.addPixmap(pix, mode)
     return result
