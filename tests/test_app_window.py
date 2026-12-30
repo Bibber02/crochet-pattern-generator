@@ -163,7 +163,7 @@ def test_my_colours(win, qapp, tmp_path):
 
     from crochetgen.app.window import MainWindow
 
-    again = window.MainWindow(win.settings_store)
+    again = MainWindow(win.settings_store)
     assert again.my_colors() == s.my_colors and again.use_mine.isChecked()
     again.close()
 
@@ -339,7 +339,7 @@ def test_styles_of_the_instructions(win, qapp, tmp_path, monkeypatch):
     assert pane.stack.currentWidget() is pane.reader and "Row 1" in pane.text.toPlainText()
 
     pane.choose("words")
-    again = window.MainWindow(win.settings_store)
+    again = MainWindow(win.settings_store)
     assert again.toy.pattern.style == "words" and again.flat.pattern.style == "words"
     again.close()
 
