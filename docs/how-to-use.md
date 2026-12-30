@@ -197,8 +197,17 @@ Choose right-handed or left-handed under **Hand** to change which way the rows a
 Use the tabs above the preview to switch views. **Source** or **Shape** takes you back
 to the input.
 
-- **Pattern** shows the instructions, round by round or row by row. Use the search
-  field or press **Ctrl+F** to find a row. Press **Enter** for the next match.
+- **Pattern** shows the instructions, round by round or row by row. Choose how you
+  like to read them; every style says which colour to use on every line:
+  - **Pattern book** (the usual choice) has short crochet words, a line for each
+    colour and boxes to tick.
+  - **Plain words** writes every round in whole sentences and shows what the piece
+    should look like by then. It is the easiest one for beginners.
+  - **Stitch map** draws every round as a strip of coloured boxes to follow.
+  - **Follow along** opens in your web browser and shows one round at a time. It
+    remembers where you were.
+  - **Text** is plain text. Use the search field or press **Ctrl+F** to find a row.
+    Press **Enter** for the next match.
 - **Finished toy** shows how the toy should look when every piece is crocheted,
   stuffed and sewn on, next to your model. Drag to turn it. Slide towards **Separated** to see
   where each piece goes, and tick **Colour by piece** to tell them apart. The
@@ -210,8 +219,10 @@ to the input.
   colour to buy in metres, grams and balls, colour advice, how closely the pattern
   matches your picture or model, and any warnings.
 
-Click **Open PDF** to see a printable pattern. Click **Save all…** to
-keep everything (the PDF, the pattern text and all pictures) in a folder you choose.
+Click **Open PDF** to see a printable pattern in the last of the first three
+styles you chose. Click **Save all…** to keep everything (the PDF,
+the page to follow along, the pattern text and all pictures) in a folder you choose.
+To follow along on a phone or tablet, copy `follow-along.html` to it and open it there.
 Saving never overwrites an earlier pattern. If you change the input or settings,
 the export buttons keep using the last completed pattern until you make another one.
 

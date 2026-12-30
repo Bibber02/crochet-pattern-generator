@@ -14,7 +14,7 @@ from .chart2d import (DEFAULT_GAUGE, Chart, Gauge, Yarn, cell_average_lab, cell_
 from .checker import check, errors
 from .patterns2d import (Corner, Hand, c2c_rows, c2c_text, check_c2c, check_filet, filet_rows, filet_text,
                          graphgan_pattern, tapestry_pattern)
-from .pdf import write_pdf
+from .pdf import chart_pages
 from .render import render_png, render_svg
 from .stitches import Terms
 from .style2d import picture_style
@@ -93,6 +93,7 @@ class Result2D:
     yarn_m: dict[str, float] | None
     yarn_plan: YarnPlan | None = None
     job: "Job2D | None" = None  # how it was made: to write it again after the chart is recoloured
+    guide: object = None  # guide.Guide: the pattern to print or follow
 
 
 @dataclass
@@ -125,7 +126,7 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
             yarn: YarnUse | None = None, lean: float = 0.0, invert: bool = False,
             style: str | None = None, smooth_edges: bool = False,
             yarn_setup: YarnSetup | None = None,
-            out_dir: str | Path | None = None, pdf: bool = True,
+            out_dir: str | Path | None = None, pdf: bool = True, pages: str = "book",
             on_progress: Progress2D | None = None) -> Result2D:
     """Picture to pattern files.
 
@@ -135,7 +136,8 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     ``smooth_edges`` (graphgan only): hdc rows with sc and dc along outlines, see ``edges2d``.
     ``yarn_setup``: the crocheter's yarn, strands and hook (anything left as None is
     recommended). The stitch size then comes from it (unless ``gauge`` is given, which counts as
-    a measured swatch), and the report says what yarn and hook to use and how much yarn to buy."""
+    a measured swatch), and the report says what yarn and hook to use and how much yarn to buy.
+    ``pages``: how ``pattern.pdf`` is written, a key of ``guide.STYLES``."""
     if technique not in TECHNIQUES:
         raise ValueError(f"technique must be one of {TECHNIQUES}")
     if smooth_edges and technique != "graphgan":
@@ -180,11 +182,11 @@ def make_2d(image_path: str | Path, technique: str = "graphgan", *, gauge: Gauge
     job = Job2D(technique, name, hand, terms, corner if technique == "c2c" else None, lean, yarn, plan, image, yarns,
                 min_patch, min_run, max_colors_per_row, max_changes_per_row,
                 None if technique == "filet" else STYLE_NOTE[style] + (STYLE_SEEN if asked != style else ""))
-    return write_2d(chart, job, out_dir, pdf=pdf, on_progress=on_progress)
+    return write_2d(chart, job, out_dir, pdf=pdf, pages=pages, on_progress=on_progress)
 
 
 def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf: bool = True,
-             painted: int = 0, on_progress: Progress2D | None = None) -> Result2D:
+             pages: str = "book", painted: int = 0, on_progress: Progress2D | None = None) -> Result2D:
     """The pattern, report and files for a chart (made by ``make_2d``, or recoloured by hand since:
     ``painted`` stitches changed)."""
     if on_progress:
@@ -192,7 +194,7 @@ def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf
     technique, name, hand, terms, corner, lean = job.technique, job.name, job.hand, job.terms, job.corner, job.lean
     yarn, plan, image, yarns = job.yarn, job.plan, job.image, job.yarns
     in_round = technique == "tapestry-round"
-    starts, c2c_corner, square = None, None, False
+    starts, c2c_corner, square, pattern = None, None, False, None
     notes = [job.style_note] if job.style_note else []
     if technique == "c2c":
         text = c2c_text(chart, corner, terms, name)
@@ -224,6 +226,12 @@ def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf
                      job.max_changes_per_row, hand, corner, lean, notes, painted)
     if plan is not None:
         report = _with_plan(report, chart, technique, plan, yarn, image, yarns)
+    from .guide import amounts_of, guide_for_chart, write_guide
+
+    guide = guide_for_chart(chart, job, pattern=pattern, report=report, plan=plan,
+                            amounts=amounts_of(plan, _colour_cm(chart, technique, plan, yarn)) if plan else None,
+                            charts=lambda: chart_pages(chart, name=name, row_starts=starts, square=square,
+                                                       c2c_corner=c2c_corner))
     if out_dir is not None:
         if on_progress:
             on_progress(Stage2D.CHART, None)
@@ -237,9 +245,8 @@ def write_2d(chart: Chart, job: Job2D, out_dir: str | Path | None = None, *, pdf
         if pdf:
             if on_progress:
                 on_progress(Stage2D.PDF, None)
-            write_pdf(out / "pattern.pdf", chart, name=name, report=report, instructions=text,
-                      row_starts=starts, square=square, c2c_corner=c2c_corner)
-    return Result2D(chart, text, report, problems, yarn_m, plan, job)
+            write_guide(out, guide, pages)
+    return Result2D(chart, text, report, problems, yarn_m, plan, job, guide)
 
 
 # ------------------------------------------------------------------ yarn thickness and amounts
@@ -303,11 +310,8 @@ def _unit_cm(technique: str, plan: YarnPlan, letter: str) -> float:
     return plan.cm_per_unit("sc")
 
 
-def _with_plan(report: str, chart: Chart, technique: str, plan: YarnPlan, swatch: YarnUse | None,
-               image: np.ndarray, yarns: list[Yarn] | None) -> str:
-    """The report with the yarn and hook first, then yarn to buy and colour advice."""
-    from .palette import advice_lines
-
+def _colour_cm(chart: Chart, technique: str, plan: YarnPlan, swatch: YarnUse | None) -> dict[str, float]:
+    """Yarn per colour in cm, the carried strands of tapestry included (filet: one thread, 'A')."""
     counts = chart.counts()
     cm = {}
     for p in chart.palette:
@@ -318,9 +322,16 @@ def _with_plan(report: str, chart: Chart, technique: str, plan: YarnPlan, swatch
         for row in letters:
             for colour in set(row.tolist()):
                 cm[colour] += int((row != colour).sum()) * plan.sc_w_mm / 10 * plan.strands
-    names = {p.letter: p.name for p in chart.palette}
-    if technique == "filet":
-        cm, names = {"A": sum(cm.values())}, {"A": "thread"}
+    return {"A": sum(cm.values())} if technique == "filet" else cm
+
+
+def _with_plan(report: str, chart: Chart, technique: str, plan: YarnPlan, swatch: YarnUse | None,
+               image: np.ndarray, yarns: list[Yarn] | None) -> str:
+    """The report with the yarn and hook first, then yarn to buy and colour advice."""
+    from .palette import advice_lines
+
+    cm = _colour_cm(chart, technique, plan, swatch)
+    names = {"A": "thread"} if technique == "filet" else {p.letter: p.name for p in chart.palette}
     lines = plan.describe() + [""] + amounts_lines(plan, cm, names)
     if technique != "filet":
         w = None  # in a drawing every stitch stands for one colour of the picture

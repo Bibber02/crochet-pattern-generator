@@ -7,7 +7,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 HERE = Path(SPECPATH)
 NAME = "Crochet Pattern Maker"
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 
 # Qt parts the app never uses: leaving them out makes the download much smaller
 UNUSED = ["tkinter", "matplotlib", "skimage", "IPython", "pytest", "hypothesis",
@@ -24,7 +24,7 @@ UNUSED = ["tkinter", "matplotlib", "skimage", "IPython", "pytest", "hypothesis",
 a = Analysis(
     [str(HERE / "app_entry.py")],
     pathex=[str(HERE.parent / "src")],
-    datas=collect_data_files("trimesh"),
+    datas=collect_data_files("trimesh") + [(str(HERE.parent / "src/crochetgen/data"), "crochetgen/data")],
     hiddenimports=collect_submodules("crochetgen", filter=lambda name: name != "crochetgen.mcp_server"),  # the app has no MCP
     excludes=UNUSED,
     noarchive=False,

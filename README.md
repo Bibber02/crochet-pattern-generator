@@ -64,7 +64,10 @@ the defaults (16x18 for sc, 5x5 tiles for C2C) are only starting points.
 - Yarn in metres per colour from a swatch: `--swatch 400:1500` (400 stitches used 15 m),
   plus 10% spare (`--spare`); tapestry includes carried strands
 - `pattern.pdf`: summary and overview, the chart split over A4 pages at a readable size
-  (numbers match across pages), and the written instructions
+  (numbers match across pages), and the written instructions, which name the colour to use on
+  every line. `--instructions` chooses their look: `book` (short crochet words, the default),
+  `words` (whole sentences) or `map` (strips of coloured boxes)
+- `follow-along.html`: the same pattern one row at a time, for a phone or computer
 - C2C charts number every diagonal row at both ends
 
 ```
@@ -87,7 +90,7 @@ and heads of toys): anything that is round in cross-section.
 - A simulator rebuilds the stuffed piece from the pattern: a spring per stitch, with
   stuffing modelled as pressure. The pattern is then corrected and re-simulated until the
   simulated shape stops getting closer to the target (`--iterations`, default 10)
-- Outputs `pattern.txt`, `pattern.pdf`, `report.txt` (size, fit, stuffing stretch),
+- Outputs `pattern.txt`, `pattern.pdf`, `follow-along.html`, `report.txt` (size, fit, stuffing stretch),
   `profile.png` (target outline vs simulated), `preview.png` and `simulated.obj`
 - Sharp edges (like a flat base) get a back-loop-only suggestion
 

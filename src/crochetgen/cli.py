@@ -63,7 +63,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--invert", action="store_true", help="filet: light parts become filled blocks")
     g.add_argument("--swatch", help="STITCHES:YARN_CM from a swatch, e.g. 400:1500, for metres per colour")
     g.add_argument("--spare", type=float, default=10.0, help="extra yarn in percent (default 10)")
-    g.add_argument("--no-pdf", action="store_true")
+    g.add_argument("--no-pdf", action="store_true", help="skip pattern.pdf and follow-along.html")
+    g.add_argument("--instructions", choices=["book", "words", "map"], default="book",
+                   help="how pattern.pdf looks: book (short crochet words, one line per colour), words (whole "
+                        "sentences) or map (strips of coloured boxes)")
     g.add_argument("--hand", choices=["right", "left"], default="right")
     g.add_argument("--corner", choices=["bottom-right", "bottom-left"], help="C2C start corner")
     g.add_argument("--terms", choices=["US", "UK"], default="US")
@@ -121,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--calibration", type=Path, help="calibration.json from 'crochetgen calibrate'")
     m.add_argument("--jobs", type=int, help="processor cores to use (default: all, up to 8)")
     m.add_argument("--terms", choices=["US", "UK"], default="US")
+    m.add_argument("--instructions", choices=["book", "words", "map"], default="book",
+                   help="how pattern.pdf looks: book (short crochet words, one line per colour), words (whole "
+                        "sentences) or map (strips of coloured boxes)")
     m.add_argument("--name")
     m.add_argument("--quiet", action="store_true", help="do not print progress")
     m.add_argument("--out", type=Path, default=Path("out"))
@@ -206,13 +212,13 @@ def _chart(a) -> int:
             max_changes_per_row=a.max_changes_per_row, hand=Hand(a.hand),
             corner=Corner(a.corner) if a.corner else None, terms=Terms(a.terms), name=a.name,
             yarn=yarn, lean=a.lean, invert=a.invert, style=a.style, smooth_edges=a.smooth_edges,
-            out_dir=a.out, pdf=not a.no_pdf, yarn_setup=_yarn_setup(a),
+            out_dir=a.out, pdf=not a.no_pdf, pages=a.instructions, yarn_setup=_yarn_setup(a),
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(res.report)
-    print(f"Wrote pattern.txt, chart.png, chart.svg, report.txt{'' if a.no_pdf else ', pattern.pdf'} to {a.out}")
+    print(f"Wrote pattern.txt, chart.png, chart.svg, report.txt{'' if a.no_pdf else ', pattern.pdf, follow-along.html'} to {a.out}")
     return 1 if res.problems else 0
 
 
@@ -276,7 +282,7 @@ def _ami(a) -> int:
                       axis=a.axis, start=a.start, step={"auto": "auto", "even": 6, "exact": 1}[a.counts],
                       iterations=a.iterations, method=a.method, spacing=a.spacing, hand=a.hand, effort=a.effort, jobs=a.jobs, stitches=a.stitches, log=log,
                       pieces=a.pieces, colors=a.colors, yarns=yarns3d, out_dir=a.out, short_rows=a.short_rows,
-                      prepare=None if a.prepare == "off" else a.prepare)
+                      prepare=None if a.prepare == "off" else a.prepare, style=a.instructions)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

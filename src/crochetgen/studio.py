@@ -654,14 +654,14 @@ class Studio:
 
     # ------------------------------------------------------------------ saving
 
-    def save(self, folder: str | Path) -> list[Path]:
-        """Write pattern.txt, pattern.pdf, report.txt, the pictures, changes.txt (every change and
-        what it did) and session.json (the settings and every piece's rounds as they are now)."""
+    def save(self, folder: str | Path, style: str = "book") -> list[Path]:
+        """Write pattern.txt, pattern.pdf (in a style of ``guide.STYLES``), follow-along.html, report.txt,
+        the pictures, changes.txt (every change and what it did) and session.json (the settings and every piece's rounds as they are now)."""
         with self.lock:
             out = Path(folder).expanduser()
             out.mkdir(parents=True, exist_ok=True)
             res = self.result()
-            write_assembly_files(out, self.name, res)
+            write_assembly_files(out, self.name, res, self.terms, style)
             (out / "changes.txt").write_text(self._changes_text(), encoding="utf-8")
             self.picture("toy", versions=[1]).save(out / "toy-before-after.png")
             for L, st in self.pieces.items():
@@ -675,24 +675,29 @@ class Studio:
         results = [st.piece for st in self.pieces.values()]
         places = placements(self.split, results, self.toy.pieces)
         return AssemblyResult(results, places, self._full_text(places), self._report(places), list(self.notes),
-                              self.split, None, self.toy)
+                              self.split, None, self.toy, yarn_plan=self.yarn_plan, details=self._details())
 
     def _full_text(self, places=None) -> str:
         results = [st.piece for st in self.pieces.values()]
         if places is None:
             places = placements(self.split, results, self.toy.pieces)
         text = _text(self.name, self.terms, results, places)
+        extra = self._details()
+        if extra:
+            text = text.rstrip("\n") + "\n\nDetails:\n" + "\n".join("  " + d for d in extra) + "\n"
+        return text
+
+    def _details(self) -> list[str]:
+        """Where marks such as eyes go, and how to stuff the pieces that ask for something else."""
         extra = []
         for L, st in self.pieces.items():
             for lab, r, s in self._spot_stitches(st, st.now):
-                extra.append(f"  Piece {L}: {lab} at round {r}, stitch {s}.")
+                extra.append(f"Piece {L}: {lab} at round {r}, stitch {s}.")
             if st.now.stuffing:
                 how = {"none": "do not stuff it", "light": "stuff it lightly", "regular": "stuff it evenly",
                        "firm": "stuff it firmly"}[st.now.stuffing]
-                extra.append(f"  Piece {L}: {how}.")
-        if extra:
-            text = text.rstrip("\n") + "\n\nDetails:\n" + "\n".join(extra) + "\n"
-        return text
+                extra.append(f"Piece {L}: {how}.")
+        return extra
 
     def _report(self, places) -> str:
         from .make3d import _stitches_by_colour, with_yarn

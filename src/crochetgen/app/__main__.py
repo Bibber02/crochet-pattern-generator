@@ -53,8 +53,11 @@ def selftest(folder: str) -> int:
     w.grab().save(str(out / "window.png"))
     w.kind_flat.click()
     returned = w.tabs.currentWidget() is w.paint_panel and "Yellow" in w.outcome.pattern_text
+    w._export_workspace().pattern.choose("words")  # the other styles need the bundled font and page
+    followed = all((r.folder / "follow-along.html").exists() and w._files_ready(s) and s.outcome.style == "words"
+                   for r, s in ((r2, w.flat), (r3, w.toy)))
     w.close()
-    ok = painted and returned and all(r.pdf and r.pdf.exists() for r in (r2, r3)) and (out / "window.png").exists()
+    ok = painted and returned and followed and all(r.pdf and r.pdf.exists() for r in (r2, r3)) and (out / "window.png").exists()
     print("selftest", "passed" if ok else "FAILED", "->", out)
     del app
     return 0 if ok else 1

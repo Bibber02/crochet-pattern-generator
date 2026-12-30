@@ -239,6 +239,11 @@ _FILE_DESC = ("Absolute path of the 3D model file on this computer (.stl, .obj, 
               "attached in the chat is not on this computer: ask for the path where it is saved.")
 
 
+Style = Literal["book", "words", "map"]
+STYLE = Field("book", description="How pattern.pdf looks: book (short crochet words, one line per colour), words "
+                                  "(whole sentences, for beginners) or map (strips of coloured boxes).")
+
+
 @server.tool(structured_output=False)
 async def prepare_model(
     model_path: str = Field(description=_FILE_DESC),
@@ -577,12 +582,14 @@ def use_version(piece: str = Field(description="The piece's letter."),
 
 
 @server.tool(structured_output=False)
-def save(folder: str = Field(description="Absolute path of a folder to write into (made if needed).")) -> str:
+def save(folder: str = Field(description="Absolute path of a folder to write into (made if needed)."),
+         style: Style = STYLE) -> str:
     """Write the pattern as it is now: pattern.txt and pattern.pdf (every piece and how to sew them
-    together, with marks and stuffing), report.txt, pictures (finished toy, where each piece sits,
+    together, with marks and stuffing), follow-along.html (one round at a time, for a phone or
+    computer), report.txt, pictures (finished toy, where each piece sits,
     each piece against the model, before and after for changed pieces), changes.txt (every change
     and what it did) and session.json (open_model(session_file=...) brings the session back)."""
-    files = _call(_studio().save, folder)
+    files = _call(_studio().save, folder, style)
     root = Path(folder).expanduser()
     return "Saved:\n" + "\n".join(f"  {p.relative_to(root)}" for p in files) + f"\n(in {root})"
 
@@ -734,10 +741,11 @@ def use_chart(attempt: int = Field(description="The attempt's number, from make_
 
 
 @server.tool(structured_output=False)
-def save_chart(folder: str = Field(description="Absolute path of a folder to write into (made if needed).")) -> str:
-    """Write the chart in use: pattern.txt (row by row), pattern.pdf, report.txt (yarn to buy,
-    colours), chart.png and chart.svg."""
-    return _call(STATE.chart.save, folder)
+def save_chart(folder: str = Field(description="Absolute path of a folder to write into (made if needed)."),
+               style: Style = STYLE) -> str:
+    """Write the chart in use: pattern.txt (row by row), pattern.pdf, follow-along.html (one row at a
+    time, for a phone or computer), report.txt (yarn to buy, colours), chart.png and chart.svg."""
+    return _call(STATE.chart.save, folder, style)
 
 
 # ------------------------------------------------------------------ prompts: the whole job in one request

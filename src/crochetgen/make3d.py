@@ -10,7 +10,6 @@ import numpy as np
 from .amigurumi import AmiResult, make_amigurumi
 from .chart2d import Gauge
 from .fabric3d import YarnModel, use_material
-from .pdf import MARGIN, PAGE, _fit, _page, _text_pages
 from .profile3d import Profile, builtin, profile_from_mesh, read_profile
 from .geodesic3d import surface_fit
 from .mesh3d import Surface, load_surface, nearest_vertex
@@ -30,6 +29,7 @@ class Result3D:
     warnings: list[str]
     painted: object = None  # paint3d.Painted when the model's colours were used
     finished: object = None  # finish3d.Finished, for a model file: the toy to look at from all sides
+    guide: object = None  # guide.Guide: the pattern to print or follow (with files only)
 
 
 def load_shape(*, shape: str | None = None, profile: str | Path | None = None, mesh: str | Path | None = None,
@@ -107,7 +107,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
             jobs: int | None = None, stitches: str = "sc", pieces: str = "auto",
             colors: int | None = None, yarns=None, yarn_setup=None, out_dir: str | Path | None = None,
             prepare=None, stitch_size: str = "medium", short_rows: bool = False,
-            material: YarnModel | None = None) -> Result3D:
+            material: YarnModel | None = None, style: str = "book") -> Result3D:
     """``method`` (meshes only): ``auto`` writes each piece row by row (``grow3d``), ``geodesic`` changes
     whole patterns here and there and keeps what lands closest to the model (``geodesic3d``: slower, and
     lumpier), ``profile`` treats the model as round around one axis.
@@ -133,7 +133,9 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
 
     ``prepare`` (meshes only): rebuild the model for crochet first (``prepare3d``): ``"none"``,
     ``"some"`` or ``"strong"`` smoothing, or a ``prepare3d.Prepared`` already made (and
-    approved) with the same size and gauge. None reads the model as it is."""
+    approved) with the same size and gauge. None reads the model as it is.
+
+    ``style``: how ``pattern.pdf`` is written, a key of ``guide.STYLES``."""
     plan = None
     if yarn_setup is not None:
         detail = shape_detail(shape=shape, profile=profile, mesh=mesh, width_cm=width_cm, height_cm=height_cm)
@@ -150,7 +152,7 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
                               target_strain=target_strain, compression=compression, method=method,
                               spacing=spacing, hand=hand, log=log, effort=effort, jobs=jobs, stitches=stitches,
                               pieces=pieces, colors=colors, yarns=yarns, out_dir=out_dir, prepare=prepare,
-                              short_rows=short_rows)
+                              short_rows=short_rows, style=style)
     from . import live
 
     live.begin(piece=name or shape or "")
@@ -164,9 +166,11 @@ def make_3d(*, shape: str | None = None, profile: str | Path | None = None, mesh
     sharp = sharp_rounds(ami)
     report = _report(ami, gauge, chosen, sharp, warnings)
     report = with_yarn(report, plan, {"A": sum(ami.counts)})
+    res = Result3D(ami, text, report, warnings)
     if out_dir is not None:
         _write_files(Path(out_dir), ami, name, text, report)
-    return Result3D(ami, text, report, warnings)
+        res.guide = _guide(Path(out_dir), name, ami.pattern, ami.sim, _upright(ami), None, plan, report, style)
+    return res
 
 
 def _make_round(*, shape, profile, mesh, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
@@ -212,7 +216,8 @@ def _to_file(transform):
 
 def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, start, step, iterations,
                target_strain, compression, method, spacing, hand, log, effort, jobs, out_dir,
-               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None, prepare=None, short_rows=False):
+               stitches="sc", pieces="auto", colors=None, yarns=None, plan=None, prepare=None, short_rows=False,
+               style="book"):
     from .pieces3d import needs_split
     from .prepare3d import Prepared, find_pieces
     from .prepare3d import prepare as prepare_model
@@ -261,10 +266,11 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                                     iterations=iterations, paint=paint, colors=colors, yarns=yarns,
                                     model=surf, short_rows=short_rows, method=method)
                 res.warnings = list(surf.warnings) + res.warnings
+                res.yarn_plan = plan
                 res.report = with_yarn(res.report, plan, _stitches_by_colour(
                     [r.geo.pattern for r in res.pieces], [r.count for r in res.pieces], res.painted), res.painted, yarns)
                 if out_dir is not None:
-                    write_assembly_files(Path(out_dir), name, res)
+                    write_assembly_files(Path(out_dir), name, res, terms, style)
                 return res
     from .grow3d import make_piece
 
@@ -316,6 +322,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
         res = Result3D(ami, text, report, list(surf.warnings))
         if out_dir is not None:
             _write_mesh_files(Path(out_dir), name, surf, ami.pattern, ami.sim, X, vd, text, report)
+            res.guide = _guide(Path(out_dir), name, ami.pattern, ami.sim, surf.V, None, plan, report, style)
         return res
     painted = None
     if paint is not None:
@@ -341,6 +348,7 @@ def _make_mesh(path: Path, *, width_cm, height_cm, gauge, terms, name, axis, sta
                               if painted is not None else None, name)
     if out_dir is not None:
         _write_mesh_files(Path(out_dir), name, surf, geo.pattern, geo.sim, geo.aligned, geo.vdist, text, report)
+        res.guide = _guide(Path(out_dir), name, geo.pattern, geo.sim, surf.V, painted, plan, report, style)
         from .render3d import finished_image
 
         toy = finished_image(res.finished, title=f"{name}: the model and the finished toy")
@@ -591,12 +599,16 @@ def _write_mesh_files(out: Path, name: str, surf: Surface, pattern, sim, aligned
     lines += [f"v {a:.5f} {b:.5f} {c:.5f}" for a, b, c in aligned]
     lines += [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in sim.triangles]
     (out / "simulated.obj").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    page = _text_pages(name, report, size=16)[0]
-    y = MARGIN + 50 + int(16 * 1.45) * (len(report.splitlines()) + 1)
-    room = PAGE[1] - y - MARGIN
-    page.paste(_fit(cmp_img, PAGE[0] - 2 * MARGIN, room), (MARGIN, y))
-    pages = [page] + _text_pages(f"{name}: instructions", text)
-    pages[0].save(out / "pattern.pdf", save_all=True, append_images=pages[1:], resolution=150)
+
+
+def _guide(out: Path, name: str, pattern, sim, V, painted, plan, report: str, style: str):
+    """Write the pattern to print and to follow; returns it as a ``guide.Guide``."""
+    from .guide import guide_for_piece, write_guide
+
+    size = float(np.ptp(np.asarray(V), axis=0).max())
+    g = guide_for_piece(name, pattern, sim, size_cm=size, painted=painted, plan=plan, report=report)
+    write_guide(out, g, style)
+    return g
 
 
 def _report(ami: AmiResult, gauge: Gauge, chosen: str, sharp: list[int], warnings: list[str]) -> str:
@@ -658,14 +670,3 @@ def _write_files(out: Path, ami: AmiResult, name: str, text: str, report: str) -
     lines += [f"v {a:.5f} {b:.5f} {c:.5f}" for a, b, c in pos]
     lines += [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in ami.sim.triangles]
     (out / "simulated.obj").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    # PDF: report with both pictures, then the instructions
-    page = _text_pages(name, report, size=16)[0]
-    y = MARGIN + 50 + int(16 * 1.45) * (len(report.splitlines()) + 1)
-    half = (PAGE[0] - 2 * MARGIN - 20) // 2
-    room = PAGE[1] - y - MARGIN
-    a = _fit(prof_img, half, room)
-    b = _fit(prev_img, half, room)
-    page.paste(a, (MARGIN, y))
-    page.paste(b, (MARGIN + half + 20, y))
-    pages = [page] + _text_pages(f"{name}: instructions", text)
-    pages[0].save(out / "pattern.pdf", save_all=True, append_images=pages[1:], resolution=150)

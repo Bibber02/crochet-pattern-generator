@@ -152,7 +152,7 @@ def test_my_colours(win, qapp, tmp_path):
 
     from crochetgen.app.window import MainWindow
 
-    again = MainWindow(win.settings_store)
+    again = window.MainWindow(win.settings_store)
     assert again.my_colors() == s.my_colors and again.use_mine.isChecked()
     again.close()
 
@@ -292,3 +292,50 @@ def test_going_back_from_the_check(win, qapp, tmp_path):
     win.check_panel.back_btn.click()
     assert win.tabs.indexOf(win.check_panel) < 0 and win.outcome is None
     assert "again" in win.status.text()
+
+
+def test_styles_of_the_instructions(win, qapp, tmp_path, monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    from crochetgen.app import window
+
+    Image.fromarray(np.uint8([[[200, 40, 40]] * 20 + [[40, 40, 200]] * 20] * 30)).save(tmp_path / "flag.png")
+    out = jobs.run_2d(jobs.Settings2D(picture=str(tmp_path / "flag.png"), width_cm=12, colors=2), tmp_path / "flat")
+    win.show()
+    win.show_outcome(out)
+    pane = win.flat.pattern
+    win.flat.setCurrentWidget(pane)
+    assert pane.style == "book" and pane.stack.currentWidget() is pane.view  # the default
+    pane.resize(800, 600)
+    book = (out.folder / "pattern.pdf").read_bytes()
+    opened = []
+    monkeypatch.setattr(window, "open_file", opened.append)
+
+    pane.buttons["map"].click()
+    assert len(pane.view.sheets.pages) >= 1 and not pane.view.grab().isNull()
+    assert win.toy.pattern.style == "map"  # one choice for both kinds
+    win.open_pdf()
+    assert win.outcome.style == "map" and (out.folder / "pattern.pdf").read_bytes() != book
+
+    pane.buttons["follow"].click()
+    assert pane.stack.currentWidget() is pane.card
+    pane.follow_btn.click()
+    assert [p.name for p in opened] == ["pattern.pdf", "follow-along.html"] and all(p.exists() for p in opened)
+    assert pane.print_style == "map"  # the page to follow is not for paper
+
+    pane._find()  # Ctrl+F: only the text can be searched
+    assert pane.stack.currentWidget() is pane.reader and "Row 1" in pane.text.toPlainText()
+
+    pane.choose("words")
+    again = window.MainWindow(win.settings_store)
+    assert again.toy.pattern.style == "words" and again.flat.pattern.style == "words"
+    again.close()
+
+    # painted stitches show in every style, and in the files
+    win.paint_panel.painter.paint([(0, c) for c in range(3)], 1 - int(win.paint_panel.painter.grid[0, 0]))
+    before = win.outcome.guide
+    win._painted()
+    assert win.outcome.guide is not before and pane.guide is win.outcome.guide
+    win.save(str(tmp_path / "keep"))
+    assert win.outcome.style == "words"

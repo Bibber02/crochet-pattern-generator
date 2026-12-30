@@ -6,8 +6,8 @@ import shutil
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, QSize, QTemporaryDir, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QObject, QSettings, QSize, QTemporaryDir, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
@@ -17,6 +17,7 @@ from ..color import to_hex
 from . import jobs
 from .liveview import CheckPanel, FinishedPanel, LivePanel
 from .paintview import PaintPanel
+from .patternview import PatternPane, open_file
 from .preview import Gallery, ImageView, Source, sample
 from .theme import ACCENT, apply_theme, button, icon
 from .widgets import FileField, JobStrip, Properties, Reader, Section, bar, choices, form, stack
@@ -101,7 +102,7 @@ class Workspace(QTabWidget):
         self.setDocumentMode(True)
         self.setUsesScrollButtons(True)
         self.setMinimumWidth(395)
-        self.pattern = Reader(pattern=True)
+        self.pattern = PatternPane()
         self.report = Reader()
         self.gallery = Gallery()
         self.source = Source()
@@ -127,6 +128,7 @@ class Workspace(QTabWidget):
         self.pattern.find.clear()
         self.report.find.clear()
         self.pattern.text.setPlainText(out.pattern_text)
+        self.pattern.show_guide(out.guide)
         self.report.text.setPlainText(out.report)
         self.gallery.set_pictures(out.pictures, _caption)
         for tab in (self.pattern, self.gallery, self.report):
@@ -528,6 +530,8 @@ class MainWindow(QMainWindow):
     def _wire(self):
         for space in (self.flat, self.toy):
             space.currentChanged.connect(self._tab_changed)
+            space.pattern.style_changed.connect(self._style_chosen)
+            space.pattern.follow_requested.connect(self.follow_along)
             space.source.start.open.clicked.connect(self._browse)
             space.source.start.example.clicked.connect(self._example)
         self.paint_panel.changed.connect(self._painted)
@@ -1049,6 +1053,7 @@ class MainWindow(QMainWindow):
             pos = scroll.value()
             reader.text.setPlainText(text)
             scroll.setValue(pos)
+        self.flat.pattern.show_guide(out.guide, keep=True)
         self.status.setText("Pattern and yarn totals updated   ·   Save all files to keep your edits")
 
     def write_painted(self):
@@ -1064,12 +1069,34 @@ class MainWindow(QMainWindow):
         self._paint_stale = False
         return True
 
+    def _style_chosen(self, style: str):
+        for space in (self.flat, self.toy):
+            space.pattern.set_style(style)
+        self.settings_store.setValue("instructions", style)
+
+    def _files_ready(self, space) -> bool:
+        """Bring the files up to date: painted stitches, and the PDF in the chosen style."""
+        if space is self.flat and not self.write_painted():
+            return False
+        if space.outcome is None:
+            return False
+        try:
+            jobs.print_style(space.outcome, space.pattern.print_style)
+        except OSError as exc:
+            QMessageBox.warning(self, APP_NAME, "Could not write the PDF. If it is open in another program, "
+                                f"close it there and try again. {exc}")
+            return False
+        return True
+
     def open_pdf(self):
         space = self._export_workspace()
-        if space is self.flat and not self.write_painted():
-            return
-        if space.outcome and space.outcome.pdf:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(space.outcome.pdf)))
+        if self._files_ready(space) and space.outcome.pdf:
+            open_file(space.outcome.pdf)
+
+    def follow_along(self):
+        space = self._export_workspace()
+        if self._files_ready(space):
+            open_file(space.outcome.folder / "follow-along.html")
 
     def save(self, folder: str | None = None):
         space = self._export_workspace()
@@ -1077,7 +1104,7 @@ class MainWindow(QMainWindow):
             return
         if not folder:
             folder = QFileDialog.getExistingDirectory(self, "Save the pattern files in", str(Path.home()))
-        if not folder or (space is self.flat and not self.write_painted()):
+        if not folder or not self._files_ready(space):
             return
         stem = space.name or "pattern"
         dest = Path(folder) / f"{stem} pattern"
@@ -1132,6 +1159,8 @@ class MainWindow(QMainWindow):
             self.paint_panel.picture_strength.setValue(int(s.value("overlay_strength", 45)))
         except (TypeError, ValueError):
             pass
+        for space in (self.flat, self.toy):
+            space.pattern.set_style(str(s.value("instructions") or "book"))
         for k, wdg in self._widgets().items():
             val = s.value(k)
             if val is None:
