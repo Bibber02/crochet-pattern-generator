@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crochet pattern</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#1c2430;--soft:#566273;--line:#d5dbe3;--panel:#eef3f9;--blue:#1f4e80;--red:#c8371f}
+@media(prefers-color-scheme:dark){:root{--bg:#101a26;--ink:#edf1f6;--soft:#a9b6c6;--line:#33445a;--panel:#192838;--blue:#3a77b5}}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Nunito,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+button{font:inherit;color:inherit;cursor:pointer;min-height:44px}button:focus-visible{outline:3px solid #ff8a5c;outline-offset:2px}
+header{background:var(--panel)}header p{margin:0;padding:10px 16px 0;font-weight:800}
+#bar{display:flex;gap:6px;overflow-x:auto;padding:10px 16px}#bar button{flex:none;border:0;border-radius:22px;padding:0 16px;background:var(--bg);font-weight:700}
+#bar button[aria-pressed=true]{background:var(--blue);color:#fff}
+#prog{height:6px}#prog i{display:block;height:100%;background:var(--red)}
+main{flex:1;overflow:auto}#st{max-width:1040px;margin:auto;display:grid;grid-template-columns:300px minmax(0,1fr);gap:28px;padding:22px 16px;align-items:start}
+h1{font-size:36px;line-height:1.1;margin:0}h1 small{font-size:18px;color:var(--soft)}
+.pic{background:#fff;color:#1c2430;border-radius:12px;padding:10px;text-align:center;border:1px solid var(--line)}.pic canvas,.pic img{width:100%;display:block}
+.pix{image-rendering:pixelated}
+.say{font-size:22px;margin:10px 0 16px}.goal{font-size:22px;font-weight:800;margin:16px 0 0}.hint{color:var(--soft);margin:8px 0 0}
+.note{background:#ffe9d9;color:#1c2430;border-radius:8px;padding:9px 14px;margin-top:12px;font-weight:700}
+.chip{font-weight:800;white-space:nowrap}.chip i{display:inline-block;width:.8em;height:.8em;border-radius:50%;border:1.5px solid #0006;margin-right:.3em;vertical-align:-.05em}
+.strip{display:flex;flex-wrap:wrap;gap:12px 3px;align-items:flex-start}.strip.left{flex-direction:row-reverse;justify-content:flex-start}
+.g{border:0;background:none;padding:0;display:grid;justify-items:center;gap:4px;font-weight:700;line-height:1.25}
+.g span{display:flex;height:38px;min-width:20px;border:1.5px solid #0009;border-radius:5px;overflow:hidden}
+.g u{display:block;width:var(--w,20px);border-right:1px solid #0004}.g u:last-child{border:0;flex:1}
+.g svg{width:40px;height:100%;stroke:currentColor;fill:none;stroke-width:2.6}.g.dec svg{width:28px}
+.g.sp span{background:none!important}.g.txt{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 12px;text-align:left;max-width:100%}
+.done{opacity:.28}.now span,.g.txt.now{outline:3px solid var(--red);outline-offset:2px}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 14px 6px 0;border-bottom:1px solid var(--line)}th{padding-top:14px}
+footer{border-top:1px solid var(--line);background:var(--bg)}footer div{max-width:1040px;margin:auto;display:flex;gap:10px;padding:12px 16px}
+footer button{border:2px solid var(--line);background:none;border-radius:12px;font-weight:800;padding:10px 20px}
+#ok{flex:1;background:var(--red);border-color:var(--red);color:#fff;font-size:20px}
+@media(max-width:700px){#st{grid-template-columns:minmax(0,1fr);gap:16px;padding-top:14px}.pic{max-width:190px}h1{font-size:30px}.say{font-size:20px}}
+@media(prefers-reduced-motion:no-preference){.g{transition:opacity .15s}}
+</style></head><body>
+<header><p id="name"></p><div id="bar"></div><div id="prog"><i></i></div></header>
+<main><div id="st"></div></main>
+<footer><div><button id="bk">Back</button><button id="ok"></button></div></footer>
+<script>
+{const D=/*DATA*/;
+const $=s=>document.querySelector(s),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const chip=c=>`<span class="chip"><i style="background:${D.colors[c][1]}"></i>${esc(D.colors[c][0])}</span>`;
+const dark=h=>{const n=parseInt(h.slice(1),16);return (n>>16)*.3+(n>>8&255)*.59+(n&255)*.11<=140};
+const cap=s=>s[0].toUpperCase()+s.slice(1);
+document.title=D.name;$('#name').textContent=D.name;
+// every step of the whole pattern, in order
+const steps=[];
+D.sections.forEach((s,k)=>{for(let m=1;m<=s.make;m++){const tab=s.one+(s.make>1?' '+m:'');
+ if(s.start)steps.push({tab,title:'Start',text:s.start});
+ s.rounds.forEach(r=>steps.push({tab,s,r,k}));
+ steps.push({tab,title:tab+' is finished',text:'',s,k,end:1})}});
+D.sewing.forEach(j=>steps.push({tab:'Sew',sew:j}));
+D.details.length&&steps.push({tab:'Details',title:'Details',list:D.details});
+const key='crochet-follow-'+D.id;let at=0,pos=0;
+try{const s=JSON.parse(localStorage.getItem(key));if(s&&steps[s.at]){at=s.at;pos=s.pos|0}}catch{}
+const atoms=r=>r.atoms,made=a=>a.say?0:a.s=='inc'?2:a.n;
+const draw=[];
+function picture(s,k,n){const c=document.createElement('canvas');const p=s.shot;if(!p)return null;c.width=p.w;c.height=p.h;if(p.pix)c.className='pix';
+ (draw[k]??=Promise.all([p.full,p.ghost,p.level].map(u=>new Promise((ok,no)=>{const i=new Image;i.onload=()=>{const t=document.createElement('canvas');t.width=p.w;t.height=p.h;const x=t.getContext('2d');x.drawImage(i,0,0);ok(x.getImageData(0,0,p.w,p.h).data)};i.onerror=no;i.src=u})))
+ ).then(([f,g,l])=>{const x=c.getContext('2d'),o=x.createImageData(p.w,p.h);for(let i=0;i<f.length;i+=4){const a=l[i]+256*l[i+1]>n?g:f;o.data[i]=a[i];o.data[i+1]=a[i+1];o.data[i+2]=a[i+2];o.data[i+3]=255}x.putImageData(o,0,0)});return c}
+function box(a,k){const cls=k<pos?' done':k==pos?' now':'';if(a.say)return `<button class="g txt${cls}" data-k="${k}">${esc(cap(a.say))}</button>`;
+ const h=D.colors[a.c][1],ink=dark(h)?'#fff':'#1c2430';
+ const inner=a.s=='inc'||a.s=='dec'?`<svg viewBox="0 0 20 20" preserveAspectRatio="none"><path d="${a.s=='inc'?'M3 4L10 16L17 4':'M3 16L10 4L17 16'}"/></svg>`:'<u></u>'.repeat(a.n);
+ return `<button class="g ${a.s}${cls}" data-k="${k}" aria-label="${esc(a.long+', '+D.colors[a.c][0])}"><span style="background:${h};color:${ink}">${inner}</span>${esc(a.label)}</button>`}
+function show(){const s=steps[at];try{localStorage.setItem(key,JSON.stringify({at,pos}))}catch{}
+ const tabs=[];steps.forEach((x,i)=>{if(tabs.at(-1)?.n!=x.tab)tabs.push({n:x.tab,i});tabs.at(-1).e=i});
+ $('#bar').innerHTML=tabs.map(t=>`<button data-i="${t.i}" aria-pressed="${at>=t.i&&at<=t.e}">${esc(t.n)}</button>`).join('');
+ $('#bar [aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'center'});$('#prog i').style.width=100*at/Math.max(1,steps.length-1)+'%';
+ const st=$('#st');let pic=null,html='',ok='Next';
+ if(s.sew){const j=s.sew;html=`<h1>${esc(j.title)}</h1><p class="say">${esc(j.say)}</p><table>${j.pins.map(([h,p])=>`<tr><th colspan="2">${esc(h)}</th></tr>`+p.map(q=>`<tr><td>${esc(q[0])}</td><td>${esc(q[1])}</td></tr>`).join('')).join('')}</table>`;if(j.picture){pic=new Image;pic.src=j.picture;pic.alt='Where it goes'}ok='Sewn on, next'}
+ else if(s.r){const r=s.r,A=atoms(r),a=A[pos],n=A.slice(0,pos).reduce((t,x)=>t+made(x),0),all=A.reduce((t,x)=>t+made(x),0);pos=Math.min(pos,A.length);
+  let say='That is all of it. Count before you go on.';
+  if(a)say=a.say?esc(cap(a.say))+'.':(a.change?'Change to ':'Use ')+chip(a.c)+': '+(r.ring?'make a magic ring and work '+esc(a.long)+' into it.':esc(a.long)+'.');
+  const notes=r.notes.map(x=>`<div class="note">${esc(x)}</div>`).join('');
+  html=`<h1>${s.s.word} ${r.n} <small>of ${s.s.rounds.length}</small></h1>${r.way?`<p class="hint">On the chart this ${s.s.word.toLowerCase()} goes to the ${r.way} ${r.way=='left'?'←':'→'}</p>`:''}<p class="say">${say}</p><div class="strip ${r.way}">${A.map(box).join('')}</div><p class="goal">${all==r.count?`${n} of ${r.count} ${s.s.unit}`:`${r.count} ${s.s.unit} at the end`}</p>${notes}<p class="hint">Tap a box when you have done it, or press the big button after the whole ${s.s.word.toLowerCase()}.</p>`;
+  pic=picture(s.s,s.k,r.n);ok=`I have ${r.count} ${s.s.unit}, next`}
+ else{html=`<h1>${esc(s.title)}</h1>${s.text?`<p class="say">${esc(s.text)}</p>`:''}${s.list?s.list.map(x=>`<p class="say">${esc(x)}</p>`).join(''):''}`;if(s.end)pic=picture(s.s,s.k,1e9)}
+ if(at==steps.length-1)ok='Finished!';
+ st.innerHTML=(pic?'<div class="pic"></div>':'')+`<div${pic?'':' style="grid-column:1/-1"'}>${html}</div>`;pic&&st.firstChild.append(pic);
+ $('#ok').textContent=ok;$('#ok').disabled=at==steps.length-1;$('#bk').disabled=!at&&!pos}
+const go=n=>{at=Math.max(0,Math.min(steps.length-1,n));pos=0;$('main').scrollTop=0;show()};
+$('#st').onclick=e=>{const b=e.target.closest('.g');if(b){pos=+b.dataset.k+1;show();$(`.g[data-k="${pos}"]`)?.focus({preventScroll:true})}};
+$('#bar').onclick=e=>{const b=e.target.closest('button');b&&go(+b.dataset.i)};
+$('#ok').onclick=()=>go(at+1);$('#bk').onclick=()=>pos?(pos=0,show()):go(at-1);
+show()}
+</script></body></html>

@@ -293,10 +293,10 @@ class ChartStudio:
             raise ChartError("nothing to undo in this attempt")
         return f"Undone. {p.changed()} stitches recoloured by hand now. " + _short(self.result())
 
-    def save(self, folder) -> str:
+    def save(self, folder, style: str = "book") -> str:
         a = self.now
         out = Path(folder).expanduser()
-        res = write_2d(self.chart(), a.result.job, out, pdf=True, painted=a.painter.changed())
+        res = write_2d(self.chart(), a.result.job, out, pdf=True, pages=style, painted=a.painter.changed())
         files = sorted(f.name for f in out.iterdir() if f.is_file())
         return f"Saved to {out}: {', '.join(files)}." + (f" Pattern check: {len(res.problems)} problem(s)."
                                                         if res.problems else " Every row adds up.")

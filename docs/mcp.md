@@ -91,7 +91,7 @@ For a 3D model:
 | `edit_piece` | Changes a piece (see below), simulates it, and reports the score before and after, how the whole toy moved, and the rounds that moved most, with a before and after picture |
 | `remake_piece` | Lets the generator make one piece again, with more effort or the other way of planning rounds (`geodesic`: the round search, which follows bent or lopsided parts more closely); marks, stuffing and seams stay. A new version, like an edit |
 | `undo`, `use_version`, `history` | Every edit is a new version of the piece; go back and forth between them |
-| `save` | Writes `pattern.txt`, `pattern.pdf`, `report.txt`, the pictures, `changes.txt` (every change and what it did) and `session.json` |
+| `save` | Writes `pattern.txt`, `pattern.pdf` (`style`: `book`, `words` or `map`), `follow-along.html`, `report.txt`, the pictures, `changes.txt` (every change and what it did) and `session.json` |
 | `check_pattern` | Checks that any written pattern adds up |
 
 For a picture:
@@ -103,7 +103,7 @@ For a picture:
 | `look_chart` | The whole chart beside the picture, or a part up close with every stitch lettered |
 | `recolor_chart` | Recolours stitches by hand: single stitches, a rectangle, a patch, or one yarn everywhere, with a yarn of the chart or a new colour. Rows are counted from the bottom and stitches from the right, as numbered on the chart |
 | `undo_chart`, `use_chart` | Undo a recolouring; take an earlier attempt back |
-| `save_chart` | Writes `pattern.txt`, `pattern.pdf`, `report.txt`, `chart.png` and `chart.svg` |
+| `save_chart` | Writes `pattern.txt`, `pattern.pdf` (`style`: `book`, `words` or `map`), `follow-along.html`, `report.txt`, `chart.png` and `chart.svg` |
 
 ### Changes
 

@@ -55,6 +55,9 @@ class AssemblyResult:
     split: Split | None = None
     painted: object = None
     finished: object = None  # finish3d.Finished: all the pieces sewn together
+    yarn_plan: object = None  # yarn.YarnPlan, when yarn and hook were chosen
+    details: list[str] = field(default_factory=list)  # marks and stuffing added by hand
+    guide: object = None  # guide.Guide: the pattern to print or follow (with files only)
 
 
 def _signature(p: Piece, j: Join | None) -> np.ndarray:
@@ -451,8 +454,9 @@ def _report(name: str, gauge: Gauge, results: list[PieceResult], places: list[Pl
     return "\n".join(lines) + "\n"
 
 
-def write_assembly_files(out: Path, name: str, res: AssemblyResult) -> None:
-    from .pdf import _text_pages
+def write_assembly_files(out: Path, name: str, res: AssemblyResult, terms: Terms = Terms.US,
+                         style: str = "book") -> None:
+    from .guide import guide_for_assembly, write_guide
     from .render3d import compare_image, finished_image, pieces_image
 
     out.mkdir(parents=True, exist_ok=True)
@@ -480,21 +484,7 @@ def write_assembly_files(out: Path, name: str, res: AssemblyResult) -> None:
 
             _write_colors(pdir / f"{r.letter}_colors.png", g, res.painted, res.pieces.index(r),
                           f"piece {r.letter}")
-    # A model with several patterns may have more than a page of notes.
-    pages = _text_pages(name, res.report, size=15) + [_image_page(asm)]
     if res.finished is not None:
-        toy = finished_image(res.finished, title=f"{name}: the model and the finished toy")
-        toy.save(out / "finished.png")
-        pages.insert(0, _image_page(toy))
-    pages += _text_pages(f"{name}: instructions", res.pattern_text)
-    pages[0].save(out / "pattern.pdf", save_all=True, append_images=pages[1:], resolution=150)
-
-
-def _image_page(im):
-    from PIL import Image
-
-    from .pdf import MARGIN, PAGE, _fit
-
-    page = Image.new("RGB", PAGE, "white")
-    page.paste(_fit(im, PAGE[0] - 2 * MARGIN, PAGE[1] - 2 * MARGIN), (MARGIN, MARGIN))
-    return page
+        finished_image(res.finished, title=f"{name}: the model and the finished toy").save(out / "finished.png")
+    res.guide = guide_for_assembly(name, res, terms)
+    write_guide(out, res.guide, style)

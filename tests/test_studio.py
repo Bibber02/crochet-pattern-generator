@@ -241,10 +241,11 @@ def test_save_and_resume(studio, tmp_path):
     saved = [r.produces() for r in studio.pieces["B"].now.rows]
     files = {p.relative_to(tmp_path).as_posix() for p in studio.save(tmp_path)}
     for name in ("pattern.txt", "pattern.pdf", "report.txt", "changes.txt", "session.json", "finished.png",
-                 "toy-before-after.png", "pieces/B_before_after.png", "pieces/B.txt"):
+                 "toy-before-after.png", "pieces/B_before_after.png", "pieces/B.txt", "follow-along.html"):
         assert name in files, name
     assert "slimmer" in (tmp_path / "changes.txt").read_text(encoding="utf-8")
     assert "eye" in (tmp_path / "pattern.txt").read_text(encoding="utf-8")
+    assert "eye" in (tmp_path / "follow-along.html").read_text(encoding="utf-8")
     for L in ("A", "B"):
         pat = parse((tmp_path / "pieces" / f"{L}.txt").read_text(encoding="utf-8"))
         assert not errors(check(pat))

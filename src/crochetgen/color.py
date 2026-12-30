@@ -169,7 +169,7 @@ def color_name(rgb8) -> str:
         if C > 0.018 and grey not in ("white", "black"):
             grey += "-" + {"red": "brown", "orange": "brown", "yellow": "beige", "magenta": "purple"}.get(hue, hue)
         return grey
-    if (hue == "orange" and L < 0.6 and C < 0.16) or (hue == "red" and L < 0.5 and C < 0.1):
+    if (hue == "orange" and (L < 0.6 and C < 0.16 or L < 0.7 and C < 0.12)) or (hue == "red" and L < 0.5 and C < 0.1):
         hue = "brown"
     elif hue == "yellow" and L < 0.7:
         hue = "olive"

@@ -95,6 +95,8 @@ class Outcome:
     stopped_early: bool = False  # the person pressed Stop: the closest pattern found until then
     finished: object = None  # finish3d.Finished: the toy with all its pieces sewn on, to turn around
     result: object = None  # make2d.Result2D: the chart, to recolour by hand (repaint_2d)
+    guide: object = None  # guide.Guide: the instructions in every style
+    style: str = "book"  # the style pattern.pdf is in
 
     @property
     def alerts(self) -> list[str]:
@@ -103,6 +105,17 @@ class Outcome:
         from ..repair3d import GUESS_ALERT
 
         return [w for w in self.warnings if GUESS_ALERT in w]
+
+
+def print_style(out: Outcome, style: str) -> None:
+    """Write the printable pattern again in this style, unless it already is."""
+    from ..guide_pages import write_guide_pdf
+
+    if out.guide is None or out.style == style:
+        return
+    path = out.folder / "pattern.pdf"
+    write_guide_pdf(path, out.guide, style)
+    out.pdf, out.style = path, style
 
 
 def _yarns(path: str | None, my_colors=None):
@@ -150,7 +163,7 @@ def run_2d(s: Settings2D, folder: Path | None = None, log=None, *, on_progress=N
                   name=Path(s.picture).stem, yarn_setup=s.yarn, out_dir=folder, on_progress=on_progress)
     say("Done")
     out = _collect(folder, res.pattern_text, res.report, res.problems)
-    out.result = res
+    out.result, out.guide = res, res.guide
     return out
 
 
@@ -163,12 +176,13 @@ def repaint_2d(out: Outcome, painter, files: bool = True) -> Outcome:
     res = out.result
     if res is None or getattr(res, "job", None) is None:
         raise ValueError("only a flat pattern made in this window can be recoloured")
-    new = write_2d(painter.chart(), res.job, out.folder if files else None, painted=painter.changed())
+    new = write_2d(painter.chart(), res.job, out.folder if files else None, painted=painter.changed(),
+                   pages=out.style)
     if files:
         fresh = _collect(out.folder, new.pattern_text, new.report, new.problems)
     else:
         fresh = Outcome(out.folder, new.pattern_text, new.report, list(out.pictures), out.pdf, list(new.problems))
-    fresh.result = new
+    fresh.result, fresh.guide, fresh.style = new, new.guide, out.style
     return fresh
 
 
@@ -237,7 +251,7 @@ def _run_3d(s: Settings3D, folder: Path | None, log, jobs: int | None, prepared=
                       name=next((k for k, v in SHAPES.items() if v == s.shape), s.shape), **kw)
     say("Done")
     out = _collect(folder, res.pattern_text, res.report, res.warnings)
-    out.finished = getattr(res, "finished", None)
+    out.finished, out.guide = getattr(res, "finished", None), res.guide
     return out
 
 

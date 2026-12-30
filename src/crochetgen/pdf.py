@@ -1,4 +1,4 @@
-"""Printable PDF: summary page, chart pages, written instructions.
+"""Pages to print: charts and plain text. ``guide_pages`` puts the whole PDF together.
 
 Built with Pillow only (no extra dependency): every page is an A4 image at
 150 dpi. Big charts are split over several pages; every page keeps the whole
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 import textwrap
-from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -53,25 +52,19 @@ def _text_pages(title: str, text: str, size: int = 17) -> list[Image.Image]:
     return pages
 
 
-def write_pdf(path: str | Path, chart: Chart, *, name: str, report: str, instructions: str,
-              row_starts: list[str] | None = None, square: bool = False, c2c_corner: str | None = None,
-              cell_w: int = 20) -> int:
-    """Write the PDF; returns the number of pages."""
+def chart_pages(chart: Chart, *, name: str, row_starts: list[str] | None = None, square: bool = False,
+                c2c_corner: str | None = None, cell_w: int = 20) -> list[Image.Image]:
+    """The chart to print: the whole of it on a page, then at a readable size, split into windows."""
     pages: list[Image.Image] = []
-
-    # 1. summary: report + whole chart overview
     overview = chart_image(chart, cell_w=max(4, min(14, (PAGE[0] - 2 * MARGIN - 80) // max(1, chart.cols))),
                            square=square, row_starts=row_starts, show_letters=False, c2c_corner=c2c_corner)
-    summary = _text_pages(name, report, size=16)[0]
-    d = ImageDraw.Draw(summary)
-    used = MARGIN + 50 + int(16 * 1.45) * (len(report.splitlines()) + 1)
-    ov = _fit(overview, PAGE[0] - 2 * MARGIN, PAGE[1] - used - MARGIN)
-    summary.paste(ov, (MARGIN, used))
+    page, d = _page()
+    d.text((MARGIN, MARGIN), f"{name}: the whole chart", fill=INK, font=ImageFont.load_default(size=22))
+    page.paste(_fit(overview, PAGE[0] - 2 * MARGIN, PAGE[1] - 2 * MARGIN - 60), (MARGIN, MARGIN + 50))
     d.text((MARGIN, PAGE[1] - MARGIN + 20), "Overview. Detailed chart pages follow.", fill=INK,
            font=ImageFont.load_default(size=14))
-    pages.append(summary)
+    pages.append(page)
 
-    # 2. chart pages at a readable size, split into windows
     cw, ch = cell_size(chart, cell_w, square)
     avail_w, avail_h = PAGE[0] - 2 * MARGIN - 80, PAGE[1] - 2 * MARGIN - 140
     per_c = max(5, avail_w // cw)
@@ -91,8 +84,4 @@ def write_pdf(path: str | Path, chart: Chart, *, name: str, report: str, instruc
             page, _ = _page()
             page.paste(_fit(img, PAGE[0] - 2 * MARGIN, PAGE[1] - 2 * MARGIN), (MARGIN, MARGIN))
             pages.append(page)
-
-    # 3. written instructions
-    pages.extend(_text_pages(f"{name}: instructions", instructions))
-    pages[0].save(path, save_all=True, append_images=pages[1:], resolution=DPI)
-    return len(pages)
+    return pages
