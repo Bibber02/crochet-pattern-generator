@@ -231,7 +231,7 @@ def make_assembly(split: Split, gauge: Gauge, *, name: str, terms: Terms = Terms
         finished = refine_assembly(split, results, model, finished, effort=effort, hand=hand,
                                    target_strain=target_strain, log=say)
     if finished is not None:
-        live.show_made({p.index: (p.V, p.F) for p in finished.pieces})
+        live.show_made({p.index: (p.V, p.F, p.stitches) for p in finished.pieces})
         live.working_on((), "")
     places = placements(split, results, finished.pieces if finished is not None else sew_together(split, results))
     text = _text(name, terms, results, places, painted)
@@ -260,7 +260,7 @@ def _show_so_far(split, results, placed: dict) -> None:
         sew_together(split, results, placed=placed)
     except Exception:  # only a picture: it must never cost the pattern
         return
-    live.show_made({i: (p.V, p.F) for i, p in placed.items()})
+    live.show_made({i: (p.V, p.F, p.stitches) for i, p in placed.items()})
 
 
 def refine_assembly(split, results, model, finished, *, effort, hand, target_strain, log, polish=False):

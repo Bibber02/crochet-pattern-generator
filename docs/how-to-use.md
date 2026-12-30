@@ -38,7 +38,7 @@ a section heading to fold it away. Drag the divider to change the panel width or
 press **F4** to hide or show the entire panel.
 
 When you're ready, click **Make the pattern** or press **Ctrl+Enter**. The bar at
-the bottom shows progress. You can switch between **2D Chart** and **3D Amigurumi**
+the bottom moves while the app is working. You can switch between **2D Chart** and **3D Amigurumi**
 at any time, including while reviewing a model. Each keeps its latest result and
 open tab for this session. You can paint a chart while a toy is being made.
 Wait for one pattern to finish before starting another.
@@ -52,8 +52,10 @@ to a different tab or workspace, click **Show progress** to return to the job.
   **Chart preview** shows the grid while the app checks the instructions and
   writes the files. Steps can take different amounts of time.
 - **3D Amigurumi** shows the toy itself taking shape in **Watch it work**. Pieces that
-  are finished appear stuffed and sewn on in cream, the piece being shaped now is orange
-  and changes each time the app finds a closer shape, and grey pieces are still to make.
+  are finished appear stuffed and sewn on in cream, the piece being shaped now is orange,
+  and grey pieces are still to make. The app tests whole patterns, and crochets the closest
+  one so far for you, stitch by stitch and round by round. When it finds a closer one, it
+  makes that one next.
   The count shows how many shapes have been tested for the current piece.
   A search can finish before reaching the upper limit.
 
@@ -201,7 +203,8 @@ to the input.
   field or press **Ctrl+F** to find a row. Press **Enter** for the next match.
 - **Finished toy** shows how the toy should look when every piece is crocheted,
   stuffed and sewn on, next to your model. Drag to turn it. Slide towards **Separated** to see
-  where each piece goes, and tick **Colour by piece** to tell them apart. The
+  where each piece goes, and tick **Colour by piece** to tell them apart. Click
+  **Watch it being made** to see every piece crocheted round by round. The
   line below says how far the finished toy is from the model on average.
 - **Chart** shows a flat pattern. **Pictures** shows the views of a toy.
   When there are several pictures, choose one from the menu below the image.

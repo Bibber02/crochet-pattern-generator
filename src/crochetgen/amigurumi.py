@@ -144,7 +144,7 @@ def make_amigurumi(profile: Profile, gauge: Gauge, *, name: str = "Amigurumi", t
         pattern = pattern_from_counts(counts, name=name, terms=terms)
         sim = simulate(pattern, gauge, closed=closed, target_strain=target_strain, compression=compression)
         fit = compare(profile, sim)
-        live.simulated(fit.score, sim.positions, sim.triangles)
+        live.simulated(fit.score, sim.positions, sim.triangles, sim)
         history.append((len(counts), fit))
         if best is None or fit.score < best.fit.score:
             best = AmiResult(pattern, counts, sim, fit, profile)

@@ -403,7 +403,7 @@ def test_background_progress_draws_only_latest_shape_on_return(window, app, tmp_
     for n in (5, 6, 7):
         window.show_live(Snapshot(sims=n, expected=10, version=n))
     assert window.job_strip.jump.isVisible() and "7 of up to 10" in window.job_strip.detail.text()
-    assert window.progress.value() == 700 and not draws
+    assert window.progress.maximum() == 0 and not draws  # a moving line
     window.job_strip.jump.click()
     assert window.tabs.currentWidget() is window.live_panel
     assert draws == [7] and not window.job_strip.jump.isVisible()

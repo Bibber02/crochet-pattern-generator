@@ -107,7 +107,7 @@ def test_the_whole_toy_grows_piece_by_piece(tmp_path):
     colours = set()
     for x in toy:
         panel.show_snapshot(x)
-        colours |= {tuple(c) for c in panel.view.panels[0].C.astype(int)}
+        colours |= {tuple(getattr(x, "rgb", x[2] if isinstance(x, tuple) else None)) for x in panel.view.panels[0].items}
     assert colours == {MADE_RGB, SIM_RGB, TODO_RGB}
     assert "Every piece is made" in panel.info.text() and panel.view.ratio == 1.0
     panel.resize(700, 500)

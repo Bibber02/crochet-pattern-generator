@@ -29,7 +29,7 @@ travelling one stitch per step. It needs about ten times fewer steps.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.sparse as sp
@@ -67,6 +67,7 @@ class SimResult:
     iterations: int
     aux: dict | None = None  # springs and pressure at the solution, for gradients
     graph: object = None  # the pattern's stitch graph
+    _stitches: object = field(default=None, repr=False, compare=False)
 
     def profile(self) -> tuple[np.ndarray, np.ndarray]:
         """(radius, height) per round, with the poles, measured about the shape's own axis."""
@@ -89,6 +90,17 @@ class SimResult:
         r_out = np.r_[0.0, rr, [0.0] if self.top is not None else []]
         z_out = np.r_[0.0, z, [float((x[self.top] - c0) @ axis)] if self.top is not None else []]
         return r_out, z_out
+
+    def stitches(self):
+        """Which patch of the surface each stitch covers (``stitchview.Stitches``), to draw it as crochet;
+        None when the pattern is not known."""
+        if self.graph is None:
+            return None
+        if self._stitches is None:
+            from .stitchview import stitches_of
+
+            self._stitches = stitches_of(self)
+        return self._stitches
 
     def to_obj(self) -> str:
         lines = ["# crochetgen simulated shape (cm)"]
