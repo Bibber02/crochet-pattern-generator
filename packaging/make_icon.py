@@ -1,6 +1,6 @@
 """Draw the app icon: packaging/icon.svg, icon.png, icon.ico and icon.icns.
 
-It is the app's logo (src/crochetgen/data/logo.svg) on a tile in the top bar's colour, so it shows
+It is the app's logo (src/crochetgen/data/logo.svg, or logo-small.svg up to 24 pixels) on a tile in the top bar's colour, so it shows
 up on light and dark desktops. Run it again when the logo changes. icon.svg is the vector version.
 """
 from pathlib import Path

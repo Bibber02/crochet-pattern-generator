@@ -12,6 +12,7 @@ TEXT = "#e3e6eb"
 MUTED = "#a8b0bd"
 CANVAS = "#202329"
 LOGO = Path(__file__).parent.parent / "data" / "logo.svg"
+LOGO_SMALL = LOGO.with_name("logo-small.svg")  # fewer strands, for 24 pixels and under
 
 # Polylines on a 24-unit grid. Draw in Qt to keep the packaged app independent
 # of external fonts and icon files. The logo is the exception: data/logo.svg.
@@ -67,9 +68,9 @@ def icon(name: str, colour: str = TEXT) -> QIcon:
 
 
 def paint_logo(p: QPainter, rect: QRectF):
-    """Draw the app's logo (data/logo.svg), sharp at any size."""
+    """Draw the app's logo, sharp at any size. The painter must not be scaled: small logos are simpler."""
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    QSvgRenderer(str(LOGO)).render(p, rect)
+    QSvgRenderer(str(LOGO_SMALL if rect.width() <= 24 else LOGO)).render(p, rect)
 
 
 def logo(size: int, ratio: float = 1.0) -> QPixmap:
