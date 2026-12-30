@@ -658,6 +658,24 @@ def split_model(surf: Surface, gauge: Gauge, *, log=None, max_rounds: int = 3, l
     return Split(pieces, joins, notes)
 
 
+def mirror_image(piece: Piece, join: Join, axis: int, plane: float) -> tuple[Piece, Join]:
+    """The same part on the other side of ``axis`` = ``plane`` (cm), and where it is sewn on."""
+    def flip(P: np.ndarray) -> np.ndarray:
+        Q = np.array(P, float, copy=True)
+        Q[..., axis] = 2 * plane - Q[..., axis]
+        return Q
+
+    surf = piece.surf
+    new = Surface(flip(surf.V), surf.F[:, ::-1].copy(), list(surf.warnings), paint=surf.paint)
+    new.opening, new.hidden, new.covered = surf.opening, surf.hidden, surf.covered
+    uncapped = None
+    if piece.uncapped is not None:
+        uV, uF, ul = piece.uncapped
+        uncapped = (flip(uV), uF[:, ::-1].copy(), ul[::-1].copy())
+    return (Piece(new, piece.tip, cap=piece.cap.copy(), label=piece.label, uncapped=uncapped),
+            Join(child=-1, loop=flip(join.loop)[::-1].copy(), child_level=join.child_level))
+
+
 def mirror_pairs(split: Split, axis: int, plane: float, gauge: Gauge, *, log=None) -> int:
     """On a symmetric model, make each part on one side the exact mirror image of its partner on the
     other (across ``axis`` = ``plane``, cm), so a left and a right arm come out the same. The
@@ -698,20 +716,11 @@ def mirror_pairs(split: Split, axis: int, plane: float, gauge: Gauge, *, log=Non
         if not 0.6 <= a.surf.area / max(b.surf.area, 1e-9) <= 1.65:
             continue
         keep, other = (i, best) if loop_length(ji.loop) <= loop_length(join_of[best].loop) else (best, i)
-        src, jk = split.pieces[keep], join_of[keep]
-        surf = src.surf
-        V = flip(surf.V)
-        F = surf.F[:, ::-1].copy()
-        new = Surface(V, F, list(surf.warnings), paint=surf.paint)
-        new.opening, new.hidden, new.covered = surf.opening, surf.hidden, surf.covered
-        uncapped = None
-        if src.uncapped is not None:
-            uV, uF, ul = src.uncapped
-            uncapped = (flip(uV), uF[:, ::-1].copy(), ul[::-1].copy())
-        split.pieces[other] = Piece(new, src.tip, cap=src.cap.copy(), label=split.pieces[other].label,
-                                    uncapped=uncapped)
+        image, at = mirror_image(split.pieces[keep], join_of[keep], axis, plane)
+        image.label = split.pieces[other].label
+        split.pieces[other] = image
         jo = join_of[other]
-        jo.loop, jo.child_level = flip(jk.loop)[::-1].copy(), jk.child_level
+        jo.loop, jo.child_level = at.loop, at.child_level
         done.update((keep, other))
         n += 1
     if n:

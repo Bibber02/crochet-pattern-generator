@@ -142,3 +142,49 @@ def test_both_ears_are_made_and_a_nose_stays_on(tmp_path):
     assert body.V[:, 1].min() < -4.2 * P.transform[1] < body.V[:, 1].max()  # the nose sticks out at the front
     a, b = [p.surf for p in split.pieces if p.tip is not None]
     assert a.area == pytest.approx(b.area, rel=0.02)
+
+
+# ------------------------------------------------------------------ thin limbs are kept
+
+def _fella(path):
+    """An egg with thin arms, and thin legs on fat feet."""
+    parts = [trimesh.creation.icosphere(subdivisions=4, radius=1.0)]
+    parts[0].apply_scale([4.0, 3.4, 5.2])
+    for s in (-1, 1):
+        parts.append(trimesh.creation.cylinder(radius=0.42, segment=[[3 * s, 0, 0], [7.2 * s, 0, 0.6]], sections=20))
+        parts.append(trimesh.creation.cylinder(radius=0.42, segment=[[1.9 * s, 0, -3], [1.9 * s, 0, -8]], sections=20))
+        foot = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
+        foot.apply_scale([0.9, 1.5, 0.8])
+        foot.apply_translation([1.9 * s, -0.6, -8.2])
+        parts.append(foot)
+    trimesh.util.concatenate(parts).export(path)
+    return path
+
+
+@pytest.mark.parametrize("gauge", [Gauge(18, 20), Gauge(13.7, 15.2)])
+@pytest.mark.parametrize("smooth", ["none", "some", "strong"])
+def test_thin_arms_and_legs_are_made_thicker_not_left_out(tmp_path, gauge, smooth):
+    P = prepare(_fella(tmp_path / "fella.stl"), gauge, height_cm=10, smooth=smooth)
+    split = find_pieces(P, gauge)
+    assert len(split.pieces) == 5 and not split.notes
+    for j in split.joins:
+        assert loop_length(j.loop) >= 5 * gauge.stitch_w_cm
+
+
+def test_a_limb_too_thin_on_one_side_only_is_made_like_the_other(tmp_path, monkeypatch):
+    from crochetgen import parts3d
+
+    real, dropped = parts3d.limb_piece, []
+
+    def one_missing(surf, limb, body, gauge):
+        if not dropped and limb.tip[0] > 0:
+            dropped.append(limb)
+            return None
+        return real(surf, limb, body, gauge)
+
+    monkeypatch.setattr(parts3d, "limb_piece", one_missing)
+    P = prepare(_fella(tmp_path / "fella.stl"), G, height_cm=14)
+    split = find_pieces(P, G)
+    assert dropped and len(split.pieces) == 5 and not split.notes
+    x = sorted(float(j.loop[:, 0].mean()) - P.mirror[1] for j in split.joins)
+    assert np.allclose(x, -np.array(x[::-1]), atol=0.05)  # as many on the left as on the right, in the same places

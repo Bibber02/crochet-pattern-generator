@@ -226,8 +226,9 @@ ring at its tip, and sewn on.
 - The planner aims for 70% to 125% of the measured circumference (within 20% for
   multiples of six). For a closed piece it reserves enough rounds for the decreases
   down to six stitches or fewer, even when the last distance lines are long ridges.
-- Parts too thin to crochet in rounds (under 6 stitches around, like a thin nose) are left out
-  with a note; models with a hole through them (a ring, a handle) are refused with a reason
+- Parts too thin to crochet in rounds (under 6 stitches around) are made fuller when the model is
+  prepared, each place by as much as it is too thin, and on a symmetric model a limb is never made on
+  one side only. What is still too small (a tiny nose) is left out with a note; models with a hole through them (a ring, a handle) are refused with a reason
 
 ```
 python examples/make_models.py        # the teddy needs: pip install scikit-image

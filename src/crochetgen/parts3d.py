@@ -32,7 +32,7 @@ from scipy.spatial import cKDTree
 from .chart2d import Gauge
 from .mesh3d import Surface, loop_length, resample_loop
 from .pieces3d import (BUMP, BUMP_ROUNDS, Join, Piece, Split, _boundary_loop, _label, cap, cut_surface, find_neck, genus,
-                       needs_split)
+                       mirror_image, needs_split)
 
 LEAST_AROUND = 5.0  # stitches: a part thinner than this where it is sewn on is left out
 LEAST_LONG = 1.2  # stitch heights: and one that sticks out less than this
@@ -234,22 +234,27 @@ def _toward_ridge(a: Axis, P: np.ndarray, thick: np.ndarray, cube: float) -> Axi
     return a
 
 
+def _partners(l: Limb, limbs: list[Limb], gauge: Gauge, mirror) -> list[Limb]:
+    """The limbs like ``l``: about as thick and as long, and on a symmetric model in its place on the
+    other side."""
+    out = []
+    for o in limbs:
+        if o is l or not 0.7 < o.radius / l.radius < 1.4 or not 0.6 < o.level / l.level < 1.7:
+            continue
+        q = o.middle.copy()
+        if mirror is not None:
+            q[mirror[0]] = 2 * mirror[1] - q[mirror[0]]
+        if mirror is None or np.linalg.norm(q - l.middle) < max(2 * gauge.stitch_w_cm, l.radius):
+            out.append(o)
+    return out
+
+
 def _bumps(surf: Surface, limbs: list[Limb], gauge: Gauge, mirror) -> list[bool]:
     """Which parts are left on the piece they are on, to be made by its shaping: only a few rounds high,
     not thin, and the only one of its kind (a nose, a muzzle). Ears and feet come in pairs: they are
     off to the side, where rounds that go all the way round the piece cannot follow them."""
-    out = []
-    for l in limbs:
-        partner = False
-        for o in limbs:
-            if o is l or not 0.7 < o.radius / l.radius < 1.4 or not 0.6 < o.level / l.level < 1.7:
-                continue
-            q = o.middle.copy()
-            if mirror is not None:
-                q[mirror[0]] = 2 * mirror[1] - q[mirror[0]]
-            partner |= mirror is None or np.linalg.norm(q - l.middle) < max(2 * gauge.stitch_w_cm, l.radius)
-        out.append(not partner and l.level < BUMP_ROUNDS * gauge.stitch_h_cm and l.level < BUMP * l.radius)
-    return out
+    return [not _partners(l, limbs, gauge, mirror) and l.level < BUMP_ROUNDS * gauge.stitch_h_cm
+            and l.level < BUMP * l.radius for l in limbs]
 
 
 def trunk(surf: Surface, grid, limbs: list[Limb], gauge: Gauge, mirror=None) -> tuple[Surface, np.ndarray] | None:
@@ -452,8 +457,13 @@ def whole_parts(P, gauge: Gauge, *, log=None) -> Split | None:
         if made is None:
             return None
         rest, laid = made
+        found = {id(l): limb_piece(surf, l, rest, gauge) for l in limbs}
         for l in limbs:
-            one = limb_piece(surf, l, rest, gauge)
+            one = found[id(l)]
+            if one is None and P.mirror is not None:
+                # just too thin on this side only: never one arm, but the other one's mirror image
+                twin = next((found[id(o)] for o in _partners(l, limbs, gauge, P.mirror) if found[id(o)]), None)
+                one = mirror_image(*twin, *P.mirror) if twin else None
             if one is None:
                 at = ", ".join(f"{x:.1f}" for x in P.to_file(l.tip))
                 notes.append(f"a small part near ({at}) is too small to crochet at this size and is left out: "

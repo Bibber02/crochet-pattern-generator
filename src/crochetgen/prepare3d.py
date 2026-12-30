@@ -260,10 +260,29 @@ def keep_largest(grid: Grid) -> tuple[Grid, float]:
     return Grid(lab == k, grid.origin, grid.pitch), 1 - sizes.max() / sizes.sum()
 
 
+def _fuller(part: np.ndarray, d_in: np.ndarray, box, r: float, extra: float, pitch: float) -> np.ndarray:
+    """``part`` (a mask) grown to at least ``r`` from its middle to its edge, and by ``extra`` more. Each
+    place by as much as it is too thin itself: a leg with a fat foot has a thin ankle all the same."""
+    pad = int(np.ceil((r + extra) / pitch)) + 2
+    box = tuple(slice(max(s.start - pad, 0), s.stop + pad) for s in box)
+    mine, d = part[box], np.where(part, d_in, 0.0)[box]
+    # how thick it is around each cube: the largest distance to its edge nearby, along its middle
+    k = max(1, int(round(0.7 * r / pitch)))
+    ball = np.linalg.norm(np.mgrid[-k:k + 1, -k:k + 1, -k:k + 1], axis=0) <= k + 0.5
+    need = np.where(mine, np.maximum(r - ndi.maximum_filter(d, footprint=ball), 0.0) + extra, 0.0)
+    steps = np.ceil(need / (0.5 * pitch) - 1e-6).astype(int)  # half a cube at a time
+    grown = np.zeros_like(mine)
+    for n in np.unique(steps[mine]):
+        grown |= _edt(~(mine & (steps == n)), pitch) <= n * 0.5 * pitch
+    out = np.zeros_like(part)
+    out[box] = grown
+    return out
+
+
 def thicken(grid: Grid, min_thick: float, extra: float = 0.0) -> Grid:
     """Make parts thinner than ``min_thick`` (cm) about that thick. The smallest tube that can
     be crocheted in rounds has 6 stitches around, so legs, tails and ears thinner than that
-    are made fuller, by as much as each is too thin (plus ``extra``: what smoothing will take
+    are made fuller, each place by as much as it is too thin (plus ``extra``: what smoothing will take
     off again)."""
     r = 0.5 * min_thick
     d_in = _edt(grid.inside, grid.pitch)
@@ -274,12 +293,12 @@ def thicken(grid: Grid, min_thick: float, extra: float = 0.0) -> Grid:
     # only parts that stick out: a thin rind along a rounded edge of the body is not one
     lab, n = ndi.label(thin)
     reach = ndi.maximum(_edt(~core, grid.pitch), lab, index=np.arange(1, n + 1))
-    # how thick each part is: twice the largest distance to its edge, along its middle
-    half = ndi.maximum(d_in, lab, index=np.arange(1, n + 1))
-    need = np.where(reach > r, np.maximum(r - half, 0.0) + extra, 0.0)
     # grow each part on its own, and never into the gap next to another thin part: two legs
     # close together stay two legs
-    grows = {k: _edt(~(lab == k), grid.pitch) <= need[k - 1] for k in range(1, n + 1) if need[k - 1] > 0}
+    grows = {}
+    for k, box in enumerate(ndi.find_objects(lab), 1):
+        if reach[k - 1] > r:
+            grows[k] = _fuller(lab == k, d_in, box, r, extra, grid.pitch)
     if not grows:
         return grid
     out = grid.inside.copy()
