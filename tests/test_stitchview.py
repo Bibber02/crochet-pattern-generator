@@ -90,7 +90,7 @@ def test_the_closest_shape_is_crocheted_round_by_round():
     del app
 
 
-def test_turning_stays_sharp_and_the_finished_toy_goes_on_growing():
+def test_turning_stays_sharp_and_the_finished_toy_goes_on_growing(monkeypatch):
     QtWidgets = pytest.importorskip("PySide6.QtWidgets")
     from crochetgen.app.liveview import SMOOTH, FinishedPanel
     from crochetgen.finish3d import Finished, Placed
@@ -113,7 +113,11 @@ def test_turning_stays_sharp_and_the_finished_toy_goes_on_growing():
     panel.play_btn.click()  # skip to the end
     assert panel.view.panels[1].grow is None and not panel._timer.isActive()
     panel.grab()
-    panel.view._fine_seconds = 2 * SMOOTH  # a slow computer
+    from crochetgen.app import gpuview
+
+    monkeypatch.setattr(gpuview, "_gpu", None)  # the processor draws
+    monkeypatch.setattr(gpuview, "_tried", True)
+    panel.view._fine_seconds = 2 * SMOOTH  # and slowly
     panel.view._turning()
     panel.grab()
     right = panel.view.panels[1].canvas

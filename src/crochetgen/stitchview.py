@@ -107,7 +107,7 @@ def stitches_of(sim) -> Stitches:
 # ------------------------------------------------------------------ the relief of one stitch
 
 @lru_cache(maxsize=1)
-def _relief(n: int = 64) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def relief(n: int = 64) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(slope across, slope up, shade) of a stitch seen from the front, on an n x n grid. The slopes are
     those of the yarn's surface; the shade is dark in the gaps between strands."""
     c = (np.arange(n) + 0.5) / n
@@ -166,6 +166,30 @@ def patch_normals(stitches: Stitches, P: np.ndarray) -> np.ndarray:
     return _unit(a + stitches.part[..., None] * (b - a))
 
 
+def mesh_corners(V, F, rgb) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(corners, normals, colour) of a plain surface's triangles. ``rgb``: one colour, or one per triangle."""
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    flat = _unit(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]))[:, None]
+    N = _smooth_normals(V, F, len(V))[F]
+    N = np.where((N * flat).sum(axis=2, keepdims=True) > 0.7, N, flat)  # keep sharp edges
+    return V[F], N, np.broadcast_to(np.asarray(rgb, np.float32), (len(F), 3))
+
+
+def patch_corners(stitches: Stitches, X: np.ndarray, rgb) -> tuple:
+    """The triangles of a crocheted piece, the same number for each stitch and in their order: (corners,
+    normals, colour, place in the relief, direction across, direction up, median stitch width).
+    ``rgb``: one colour, or one per point of the piece."""
+    P = stitches.points(X)
+    N = patch_normals(stitches, P)
+    rgb = np.asarray(rgb, np.float32)
+    rgb = np.broadcast_to(rgb, (len(P), 3)) if rgb.ndim == 1 else rgb[stitches.stitch]
+    across, n, k = _across(P), len(P), len(_CORNERS)
+    uv = np.stack([np.tile(_U[_CORNERS], (n, 1)), np.tile(_V[_CORNERS], (n, 1))], axis=-1)
+    return (P[:, _CORNERS].reshape(-1, 3, 3), N[:, _CORNERS].reshape(-1, 3, 3), np.repeat(rgb, k, axis=0), uv,
+            np.repeat(_unit(across), k, axis=0), np.repeat(_unit(P[:, 6] - P[:, 2]), k, axis=0),
+            float(np.median(np.linalg.norm(across, axis=1))))
+
+
 class Canvas:
     """A picture (``rgba``: height x width x 4, uint8, premultiplied) with depth. The camera is given as
     ``turn`` (rows: right, away, up), ``centre`` (the point in the middle) and ``scale`` (pixels per cm)."""
@@ -186,12 +210,8 @@ class Canvas:
         """A plain smooth surface. ``rgb``: one colour, or one per triangle."""
         if not len(F):
             return
-        V, F = np.asarray(V, float), np.asarray(F, np.int64)
-        flat = _unit(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]))[:, None]
-        N = _smooth_normals(V, F, len(V))[F]
-        N = np.where((N * flat).sum(axis=2, keepdims=True) > 0.7, N, flat) @ self.turn.T  # keep sharp edges
-        rgb = np.broadcast_to(np.asarray(rgb, np.float32), (len(F), 3))
-        self._fill(self._view(V)[F], N.astype(np.float32), rgb)
+        T, N, rgb = mesh_corners(V, F, rgb)
+        self._fill(self._view(T), (N @ self.turn.T).astype(np.float32), rgb)
 
     def crochet(self, stitches: Stitches, X: np.ndarray, rgb, first: int = 0, last: int | None = None,
                 solid: bool = False) -> None:
@@ -292,7 +312,7 @@ class Canvas:
         n = np.where(n[:, 1:2] > 0, -n, n)  # towards the camera
         colour = rgb.take(t, axis=0)
         if uv is not None and clear > 0:
-            du, dv, shade = _relief()
+            du, dv, shade = relief()
             first = uv[:, 0].take(t, axis=0)
             q = first + b1 * (uv[:, 1].take(t, axis=0) - first) + b2 * (uv[:, 2].take(t, axis=0) - first)
             size = len(du)

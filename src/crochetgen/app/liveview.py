@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QScr
 
 from ..live import Snapshot
 from ..stitchview import Canvas, Stitches
+from .gpuview import give_up, gpu
 from .theme import button, grid
 
 MAX_FACES = 4000
@@ -100,6 +101,9 @@ class _Panel:
         self.upto = 0
         self.canvas = None
         self._drawn = 0
+        self._reach = None
+        self._chip, self._shapes = None, []  # the items as the graphics chip has them
+        self.picture = None  # of what it made the last picture, and that picture
 
     @property
     def total(self) -> int:
@@ -115,12 +119,40 @@ class _Panel:
             left -= len(it.stitches)
         return len(self.items) - 1, self.items[-1].stitches.rounds
 
+    def draw_on(self, chip, width: int, height: int, turn: np.ndarray, zoom: float) -> QImage:
+        """The picture, made by the graphics chip."""
+        centre, radius = self.frame
+        if self._chip is not chip:
+            self._chip, self._shapes = chip, [
+                chip.crochet(it.stitches, it.V - centre, it.rgb) if isinstance(it, Crochet)
+                else chip.mesh(it[0] - centre, it[1], it[2]) for it in self.items]
+        left, parts = self.upto, []
+        for k, shape in enumerate(self._shapes):
+            if self.grow is None or k < self.grow:
+                parts.append((shape, None))
+            elif left > 0:
+                parts.append((shape, left))
+                left -= len(self.items[k].stitches)
+        reach = self.reach
+        return chip.draw(parts, width, height, turn, zoom * 0.44 * min(width, height) / reach, reach)
+
+    def free(self) -> None:
+        if self._chip is not None:
+            self._chip.free(self._shapes)
+            self._chip, self._shapes = None, []
+
+    @property
+    def reach(self) -> float:
+        """How far anything is from the middle of the frame."""
+        if self._reach is None:
+            centre, radius = self.frame
+            self._reach = max(radius, float(np.linalg.norm(self.V - centre, axis=1).max()), 1e-9)
+        return self._reach
+
     def draw(self, width: int, height: int, turn: np.ndarray, zoom: float) -> None:
         """Draw what is not in the picture yet."""
         if self.canvas is None:
-            centre, radius = self.frame
-            radius = max(radius, float(np.linalg.norm(self.V - centre, axis=1).max()), 1e-9)
-            self.canvas = Canvas(width, height, turn, centre, zoom * 0.44 * min(width, height) / radius)
+            self.canvas = Canvas(width, height, turn, self.frame[0], zoom * 0.44 * min(width, height) / self.reach)
             self._drawn = 0
             for it in self.items[:self.grow]:
                 if isinstance(it, Crochet):
@@ -162,6 +194,8 @@ class ShapeView(QWidget):
         self.clear()
 
     def clear(self) -> None:
+        for panel in getattr(self, "panels", ()):
+            panel.free()
         self.panels = [_Panel(), _Panel()]
         self.zoom = 1.0
         self.azimuth, self.elevation = 35.0, 15.0
@@ -191,6 +225,7 @@ class ShapeView(QWidget):
         ``rgb`` may be a colour per triangle). ``grow``: this item and those after it, all crochet,
         start empty and appear with ``set_grown``."""
         items = [m if whole or isinstance(m, Crochet) else (*self.thinned(m[0], m[1]), m[2]) for m in meshes]
+        self.panels[i].free()
         self.panels[i] = _Panel(items, caption, frame, grow)
         if self.basis is None and self.panels[i].V is not None:
             self.basis = _view_basis(None, self.panels[i].V)
@@ -266,12 +301,24 @@ class ShapeView(QWidget):
         if panel.V is None or rect.width() < 1 or rect.height() < 1:
             return None
         screen, area = self.devicePixelRatioF(), rect.width() * rect.height()
+        turn = _rotation(self.azimuth, self.elevation) @ self.basis
+        chip = gpu()
+        if chip is not None:
+            w, h = max(1, round(rect.width() * screen)), max(1, round(rect.height() * screen))
+            what = (w, h, self.azimuth, self.elevation, self.zoom, panel.upto, self.basis.tobytes())
+            if panel.picture is None or panel.picture[0] != what:
+                try:
+                    panel.picture = what, panel.draw_on(chip, w, h, turn, self.zoom)
+                except Exception:  # e.g. the driver restarted
+                    give_up()
+                    return self._image(rect, panel)
+            return panel.picture[1]
         fine = max(min(2.0 * screen, (self.pixels / area) ** 0.5), 1.0)
         ratio = min(screen, fine) if self._draft and self._fine_seconds > SMOOTH else fine
         w, h = max(1, round(rect.width() * ratio)), max(1, round(rect.height() * ratio))
         if panel.canvas is not None and (panel.canvas.w, panel.canvas.h) != (w, h):
             panel.canvas = None
-        panel.draw(w, h, _rotation(self.azimuth, self.elevation) @ self.basis, self.zoom)
+        panel.draw(w, h, turn, self.zoom)
         return QImage(panel.canvas.rgba.data, w, h, 4 * w, QImage.Format.Format_RGBA8888_Premultiplied)
 
     def _axes(self, p):
