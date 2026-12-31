@@ -82,9 +82,47 @@ def test_the_closest_shape_is_crocheted_round_by_round():
         panel.grab()
         seen.append(shape.caption)
         assert panel.view.panels[1] is shape
-    assert "round 1 of 5" in seen[0] and "round 5 of 5" in seen[-1] and len(seen) > 5
+    assert "Round 1 of 5" in seen[0] and "Round 5 of 5" in seen[-1] and len(seen) > 5
     panel._tick()
-    assert panel.view.panels[1] is not shape and panel._shown.version == 2 and panel.view.panels[1].upto == 0
+    assert panel.view.panels[1] is not shape and panel._growing.stitches is b.stitches() and panel.view.panels[1].upto == 0
     panel.show_snapshot(Snapshot(version=3))  # another piece: nothing of the one before
     assert panel.view.panels[1].V is None and not panel._timer.isActive()
+    del app
+
+
+def test_turning_stays_sharp_and_the_finished_toy_goes_on_growing(monkeypatch):
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    from crochetgen.app.liveview import SMOOTH, FinishedPanel
+    from crochetgen.finish3d import Finished, Placed
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    sim = simulate(pattern_from_counts([6, 12, 18, 12, 6]), GAUGE)
+    X, F = sim.positions, sim.triangles
+    grey = np.full((len(X), 3), 150.0)
+    pieces = [Placed(k, "AB"[k], ("body", "head")[k], X + [0, 0, 5.0 * k], F, grey, sim=sim) for k in range(2)]
+    toy = Finished((X, F), pieces, 5.0, 0.05, 0.1)
+    panel = FinishedPanel()
+    panel.resize(900, 600)
+    panel.show()
+    panel.show_finished(toy, crocheted={0})
+    shape = panel.view.panels[1]
+    assert shape.grow == 1 and shape.total == len(sim.stitches()) and panel._timer.isActive()
+    panel._ticked -= 1
+    panel._tick()
+    assert 0 < shape.upto < shape.total and shape.caption.startswith("Head")
+    panel.play_btn.click()  # skip to the end
+    assert panel.view.panels[1].grow is None and not panel._timer.isActive()
+    panel.grab()
+    from crochetgen.app import gpuview
+
+    monkeypatch.setattr(gpuview, "_gpu", None)  # the processor draws
+    monkeypatch.setattr(gpuview, "_tried", True)
+    panel.view._fine_seconds = 2 * SMOOTH  # and slowly
+    panel.view._turning()
+    panel.grab()
+    right = panel.view.panels[1].canvas
+    assert right.w >= round(panel.view.width() * panel.view.ratio) - 1  # never coarser than the screen
+    panel.show_finished(toy, crocheted={0, 1})
+    assert panel.view.panels[1].grow is None
+    panel.close()
     del app

@@ -964,6 +964,7 @@ class MainWindow(QMainWindow):
         self._running = None
         self._pending_snap = None
         self._live_timer.stop()
+        self.live_panel.finish()
         self.job_strip.finish()
         for space, view in ((self.toy, self.live_panel), (self.flat, self.live_chart)):
             i = space.indexOf(view)
@@ -982,6 +983,7 @@ class MainWindow(QMainWindow):
 
     def show_outcome(self, out: jobs.Outcome):
         space = self._running or self.tabs
+        watched = self._running is self.toy and bool(self.worker.watch)
         if self._running:
             settings = self.worker.settings
         else:
@@ -1007,7 +1009,8 @@ class MainWindow(QMainWindow):
             space.insertTab(1, self.paint_panel, icon("paint", ACCENT), "Paint the chart")
             show = self.paint_panel
         elif out.finished is not None:
-            self.finished_panel.show_finished(out.finished)
+            # the search is often done before every piece has been seen growing: go on in the finished toy
+            self.finished_panel.show_finished(out.finished, self.live_panel.crocheted() if watched else None)
             space.insertTab(1, self.finished_panel, icon("cube"), "Finished toy")
             show = self.finished_panel
         space.setCurrentWidget(show)

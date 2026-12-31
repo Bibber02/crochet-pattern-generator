@@ -585,6 +585,7 @@ Row 1: [A] sc 4, [B] sc 2, [A] sc 4, ch 1, turn (10)
 | `app/jobs.py` | The work behind the app's Make button, in plain settings (no Qt) |
 | `app/window.py` | The app window: the 2D and 3D workspaces, their settings and the background job |
 | `app/liveview.py` | The toy taking shape while it is made, the check before and the finished toy after |
+| `app/gpuview.py` | Draws the 3D views with the graphics chip when there is one |
 | `app/yarncolors.py` | Yarn swatches and the dialog that adds a yarn colour |
 | `app/preview.py`, `app/widgets.py`, `app/theme.py` | Previews and pictures, shared controls, colours and icons |
 | `app/paintview.py` | The Paint the chart tab: recolour a flat chart by hand |
